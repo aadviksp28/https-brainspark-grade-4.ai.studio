@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import type { Request, Response, NextFunction } from 'express';
 import path from 'path';
 import fs from 'fs';
 import { GoogleGenAI } from '@google/genai';
@@ -7,10 +8,36 @@ import { GoogleGenAI } from '@google/genai';
 const PORT = Number(process.env.PORT) || 3000;
 const app = express();
 
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '12mb' }));
 
-const QUESTION_MODEL = 'gemini-4-hydrogen';
-const HINT_MODEL = 'gemini-helium';
+const QUESTION_MODEL = 'gemini-helium';
+const FAST_MODEL = 'gemini-helium';
+
+// Simple per-IP in-memory rate limiter (35 Gemini requests per minute per client)
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+const RATE_WINDOW_MS = 60_000;
+const RATE_MAX_REQ = 35;
+
+function geminiRateLimit(req: Request, res: Response, next: NextFunction): void {
+  const key = req.ip || 'local';
+  const now = Date.now();
+  const entry = rateBuckets.get(key);
+  if (!entry || now > entry.resetAt) {
+    rateBuckets.set(key, { count: 1, resetAt: now + RATE_WINDOW_MS });
+    next();
+    return;
+  }
+  if (entry.count >= RATE_MAX_REQ) {
+    res.status(429).json({
+      error: 'You are going super fast! Please wait a few seconds before asking Gemini again.',
+      code: 'RATE_LIMITED',
+    });
+    return;
+  }
+  entry.count += 1;
+  next();
+}
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -24,8 +51,9 @@ function getGeminiClient(): GoogleGenAI | null {
 }
 
 function getErrorStatus(err: unknown): number {
-  const status = (err as { status?: number; statusCode?: number })?.status
-    ?? (err as { statusCode?: number })?.statusCode;
+  const status =
+    (err as { status?: number; statusCode?: number })?.status ??
+    (err as { statusCode?: number })?.statusCode;
   if (typeof status === 'number' && status >= 400 && status < 600) {
     return status;
   }
@@ -48,7 +76,7 @@ const QUESTION_SCHEMA = {
   properties: {
     topic: {
       type: 'string',
-      description: 'Short CBSE/ICSE Grade 4 topic name (e.g., Fractions, Verbs & Tenses, States of Matter)',
+      description: 'Short CBSE/ICSE Grade 4 topic name matching the requested skill',
     },
     passage: {
       type: 'string',
@@ -80,7 +108,16 @@ const QUESTION_SCHEMA = {
       description: 'Short, warm 1-sentence explanation shown after submitting',
     },
   },
-  required: ['topic', 'passage', 'question', 'options', 'correctIndex', 'hint', 'workedExample', 'explanation'],
+  required: [
+    'topic',
+    'passage',
+    'question',
+    'options',
+    'correctIndex',
+    'hint',
+    'workedExample',
+    'explanation',
+  ],
 };
 
 const WORKSHEET_QUIZ_SCHEMA = {
@@ -109,16 +146,55 @@ const WORKSHEET_QUIZ_SCHEMA = {
   required: ['detectedTitle', 'questions'],
 };
 
+const WORK_CHECK_SCHEMA = {
+  type: 'object',
+  properties: {
+    readSteps: {
+      type: 'string',
+      description: 'Short summary of what handwritten numbers/words/steps were spotted on the scratchpad',
+    },
+    status: {
+      type: 'string',
+      enum: ['on_track', 'small_mistake', 'unclear'],
+      description: 'Whether the rough work looks on track, has a fixable mistake, or is too messy/empty to read',
+    },
+    feedback: {
+      type: 'string',
+      description: 'Kind, encouraging 2-3 sentence teacher feedback pointing to the exact step to check WITHOUT giving away the final answer if not yet submitted',
+    },
+  },
+  required: ['readSteps', 'status', 'feedback'],
+};
+
+const EXPLAIN_SCHEMA = {
+  type: 'object',
+  properties: {
+    strongReasoning: {
+      type: 'boolean',
+      description: 'True if the student gave a genuine, mostly accurate explanation in their own words',
+    },
+    bonusXp: {
+      type: 'integer',
+      description: 'Bonus XP earned (0, 10, or 15)',
+    },
+    feedback: {
+      type: 'string',
+      description: 'Short, cheerful 1-2 sentence response praising their thinking or gently sharpening the key idea',
+    },
+  },
+  required: ['strongReasoning', 'bonusXp', 'feedback'],
+};
+
 const SUBJECT_PROMPTS: Record<string, string> = {
-  math: 'Grade 4 Mathematics & Logic (Indian CBSE/ICSE syllabus: multi-digit addition/subtraction/multiplication/division, fractions & equivalent fractions, number patterns, time, money in ₹, perimeter/area, and practical word problems)',
-  english: 'Grade 4 English Grammar & Comprehension (Indian CBSE/ICSE syllabus: nouns, pronouns, verbs & tenses, adjectives, adverbs, articles, prepositions, punctuation, synonyms/antonyms, or a short 3-sentence reading comprehension passage)',
-  evs: 'Grade 4 General Science / EVS (Indian CBSE/ICSE syllabus: plants & photosynthesis, human body, teeth & digestion, states of matter, water cycle, force/energy, solar system, and Indian ecosystems/adaptations)',
+  math: 'Grade 4 Mathematics & Logic (Indian CBSE/ICSE syllabus: multi-digit operations, fractions, patterns, time & calendar, perimeter & shapes, money in ₹, and practical word problems)',
+  english: 'Grade 4 English Grammar & Comprehension (Indian CBSE/ICSE syllabus: nouns, pronouns, verbs & tenses, adjectives, adverbs, articles, prepositions, punctuation, synonyms/antonyms, or short comprehension passage)',
+  evs: 'Grade 4 General Science / EVS (Indian CBSE/ICSE syllabus: plants & photosynthesis, human body & teeth, states of matter, food & digestion, force & energy, solar system & Earth)',
 };
 
 const DIFFICULTY_PROMPTS: Record<number, string> = {
-  1: 'Level 1 (Warm-Up / Easy): friendly single-step concept, gentle numbers, very clear wording.',
-  2: 'Level 2 (Explorer / Grade 4 Standard): classic CBSE/ICSE Grade 4 classroom/exam question.',
-  3: 'Level 3 (Champion / Challenge): multi-step reasoning or clever Grade 4 Olympiad-style twist.',
+  1: 'Level 1 (Warm-Up / Easy): friendly single-step concept, gentle numbers, crystal clear wording.',
+  2: 'Level 2 (Explorer / Grade 4 Standard): classic CBSE/ICSE Grade 4 classroom/unit-test question.',
+  3: 'Level 3 (Champion / Challenge): multi-step reasoning or clever Grade 4 Olympiad-style question.',
 };
 
 app.get('/api/health', (_req, res) => {
@@ -128,7 +204,7 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-app.post('/api/gemini/question', async (req, res) => {
+app.post('/api/gemini/question', geminiRateLimit, async (req, res) => {
   const ai = getGeminiClient();
   if (!ai) {
     res.status(503).json({
@@ -138,24 +214,29 @@ app.post('/api/gemini/question', async (req, res) => {
     return;
   }
 
-  const subject = typeof req.body?.subject === 'string' && SUBJECT_PROMPTS[req.body.subject]
-    ? req.body.subject
-    : 'math';
+  const subject =
+    typeof req.body?.subject === 'string' && SUBJECT_PROMPTS[req.body.subject]
+      ? req.body.subject
+      : 'math';
   const rawDiff = Number(req.body?.difficulty);
   const difficulty = rawDiff === 2 || rawDiff === 3 ? rawDiff : 1;
-  const topicFocus = typeof req.body?.topicFocus === 'string' ? req.body.topicFocus.trim().slice(0, 80) : '';
+  const topicFocus =
+    typeof req.body?.topicFocus === 'string' ? req.body.topicFocus.trim().slice(0, 80) : '';
+  const skillId =
+    typeof req.body?.skillId === 'string' ? req.body.skillId.trim().slice(0, 64) : '';
   const recentQuestions = Array.isArray(req.body?.recentQuestions)
-    ? req.body.recentQuestions.filter((q: unknown) => typeof q === 'string').slice(-6) as string[]
+    ? (req.body.recentQuestions.filter((q: unknown) => typeof q === 'string').slice(-6) as string[])
     : [];
 
-  const avoidText = recentQuestions.length > 0
-    ? `Do NOT repeat or closely paraphrase these recent questions:\n- ${recentQuestions.join('\n- ')}`
-    : '';
+  const avoidText =
+    recentQuestions.length > 0
+      ? `Do NOT repeat or closely paraphrase these recent questions:\n- ${recentQuestions.join('\n- ')}`
+      : '';
 
   const prompt = `Create ONE fresh, engaging multiple-choice question for an 8-year-old Indian Grade 4 student.
 Subject: ${SUBJECT_PROMPTS[subject]}
 Difficulty: ${DIFFICULTY_PROMPTS[difficulty]}
-${topicFocus ? `Focus specifically on this topic: ${topicFocus}` : ''}
+${topicFocus ? `Target skill/topic (keep "topic" equal to "${topicFocus}"): ${topicFocus}` : ''}
 ${avoidText}
 
 Quality rules:
@@ -171,7 +252,8 @@ Quality rules:
     const interaction = await ai.interactions.create({
       model: QUESTION_MODEL,
       input: prompt,
-      system_instruction: 'You are an expert Indian CBSE/ICSE Grade 4 educator creating verified, age-appropriate quiz questions.',
+      system_instruction:
+        'You are an expert Indian CBSE/ICSE Grade 4 educator creating verified, age-appropriate quiz questions.',
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -201,9 +283,10 @@ Quality rules:
     res.json({
       id: `ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       subject,
+      skillId: skillId || undefined,
       difficulty,
       source: 'gemini',
-      topic: String(parsed.topic || 'General Practice').trim(),
+      topic: String(topicFocus || parsed.topic || 'General Practice').trim(),
       passage: typeof parsed.passage === 'string' ? parsed.passage.trim() : '',
       question: String(parsed.question).trim(),
       options,
@@ -217,7 +300,7 @@ Quality rules:
   }
 });
 
-app.post('/api/gemini/hint', async (req, res) => {
+app.post('/api/gemini/hint', geminiRateLimit, async (req, res) => {
   const ai = getGeminiClient();
   if (!ai) {
     res.status(503).json({
@@ -246,18 +329,19 @@ Options: ${optionsText}
 [Private teacher context only — NEVER say or quote this answer or option number: Option #${correctIdx + 1}: "${correctText}"]
 
 Provide Hint Level ${hintLevel}:
-${hintLevel === 1
+${
+  hintLevel === 1
     ? '- Give ONE tiny, encouraging micro-hint (1-2 short sentences) that points the student to the right concept or clue in the question.'
-    : '- Give the NEXT concrete first step the student can try on their digital scratchpad, while still leaving the final answer for them to discover!'}`;
+    : '- Give the NEXT concrete first step the student can try on their digital scratchpad, while still leaving the final answer for them to discover!'
+}`;
 
   try {
     const interaction = await ai.interactions.create({
-      model: HINT_MODEL,
+      model: FAST_MODEL,
       input: prompt,
-      system_instruction: 'You are Hint Coach, a kind, upbeat tutor for an 8-year-old Grade 4 student in India. Keep hints short, simple, and playful. Never reveal the final answer, eliminate down to one option, or state the option number.',
-      generation_config: {
-        thinking_level: 'low',
-      },
+      system_instruction:
+        'You are Hint Coach, a kind, upbeat tutor for an 8-year-old Grade 4 student in India. Keep hints short, simple, and playful. Never reveal the final answer, eliminate down to one option, or state the option number.',
+      generation_config: { thinking_level: 'low' },
       store: false,
     });
 
@@ -273,7 +357,141 @@ ${hintLevel === 1
   }
 });
 
-app.post('/api/gemini/worksheet', async (req, res) => {
+app.post('/api/gemini/check-work', geminiRateLimit, async (req, res) => {
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'Gemini API key is not configured on the server.',
+      code: 'GEMINI_NOT_CONFIGURED',
+    });
+    return;
+  }
+
+  const imageBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
+  const question = req.body?.question;
+  const alreadySubmitted = Boolean(req.body?.submitted);
+
+  if (!imageBase64 || !question || typeof question.question !== 'string') {
+    res.status(400).json({ error: 'Missing scratchpad drawing or question details.' });
+    return;
+  }
+
+  const correctIdx = Math.min(3, Math.max(0, Number(question.correctIndex) || 0));
+  const correctText = Array.isArray(question.options) ? String(question.options[correctIdx] ?? '') : '';
+
+  const prompt = `Look carefully at this 8-year-old Grade 4 student's handwritten digital scratchpad drawing for the following question:
+Question: ${question.question}
+${alreadySubmitted ? `The student already submitted and the correct answer is "${correctText}".` : `[Private teacher context: the correct answer is "${correctText}". Do NOT reveal this final answer yet!]`}
+
+Instructions:
+1. Read whatever handwritten numbers, carry marks, diagrams, or words appear in the drawing.
+2. Put a brief summary of what you read in "readSteps" (e.g., "Added 1,245 + 350 and wrote 1,585").
+3. Set "status" to:
+   - "on_track" if their steps/setup are correct so far
+   - "small_mistake" if there is a specific error (e.g., wrong carry, misaligned place value, wrong operation)
+   - "unclear" if the drawing is blank or too messy to read
+4. Give warm, encouraging 2-3 sentence feedback in "feedback" pointing to the exact step to double-check without spoiling the final answer (unless alreadySubmitted is true).`;
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: QUESTION_MODEL,
+      input: [
+        { type: 'image', mime_type: 'image/jpeg', data: imageBase64 },
+        { type: 'text', text: prompt },
+      ],
+      system_instruction:
+        'You are a patient, encouraging Grade 4 math and science tutor examining a student’s rough scratchpad work made with a laptop trackpad.',
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: WORK_CHECK_SCHEMA,
+      },
+      store: false,
+    });
+
+    const jsonText = interaction.output_text?.trim();
+    if (!jsonText) {
+      res.status(502).json({ error: 'Could not read the scratchpad drawing.' });
+      return;
+    }
+
+    const parsed = JSON.parse(jsonText);
+    res.json({
+      readSteps: String(parsed.readSteps || 'Checked your scratchpad.').trim(),
+      status: ['on_track', 'small_mistake', 'unclear'].includes(parsed.status)
+        ? parsed.status
+        : 'unclear',
+      feedback: String(parsed.feedback || 'Keep working step by step — you have got this!').trim(),
+    });
+  } catch (err) {
+    res.status(getErrorStatus(err)).json({ error: getSafeErrorMessage(err) });
+  }
+});
+
+app.post('/api/gemini/explain', geminiRateLimit, async (req, res) => {
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'Gemini API key is not configured on the server.',
+      code: 'GEMINI_NOT_CONFIGURED',
+    });
+    return;
+  }
+
+  const questionText = typeof req.body?.question === 'string' ? req.body.question.trim() : '';
+  const correctAnswer = typeof req.body?.correctAnswer === 'string' ? req.body.correctAnswer.trim() : '';
+  const studentExplanation =
+    typeof req.body?.studentExplanation === 'string'
+      ? req.body.studentExplanation.trim().slice(0, 400)
+      : '';
+
+  if (!questionText || !studentExplanation) {
+    res.status(400).json({ error: 'Please write a short sentence explaining your thinking.' });
+    return;
+  }
+
+  const prompt = `An 8-year-old Grade 4 student just answered this question correctly and explained their reasoning!
+Question: ${questionText}
+Correct Answer: ${correctAnswer}
+Student's Explanation: "${studentExplanation}"
+
+Evaluate warmly:
+- Set "strongReasoning" to true if they showed real understanding (even with simple kid spelling/grammar!).
+- Set "bonusXp" to 15 for a clear, accurate explanation, 10 for a good partial effort, or 0 only if it's pure nonsense/empty.
+- Write 1-2 cheerful sentences in "feedback" celebrating their thinking and gently polishing any missed detail.`;
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: FAST_MODEL,
+      input: prompt,
+      system_instruction: 'You are a warm Indian Grade 4 teacher encouraging students to explain their reasoning.',
+      generation_config: { thinking_level: 'low' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: EXPLAIN_SCHEMA,
+      },
+      store: false,
+    });
+
+    const jsonText = interaction.output_text?.trim();
+    if (!jsonText) {
+      res.status(502).json({ error: 'Could not review your explanation right now.' });
+      return;
+    }
+    const parsed = JSON.parse(jsonText);
+    const bonusXp = [0, 10, 15].includes(Number(parsed.bonusXp)) ? Number(parsed.bonusXp) : 10;
+    res.json({
+      strongReasoning: Boolean(parsed.strongReasoning),
+      bonusXp,
+      feedback: String(parsed.feedback || 'Great job putting your thinking into words!').trim(),
+    });
+  } catch (err) {
+    res.status(getErrorStatus(err)).json({ error: getSafeErrorMessage(err) });
+  }
+});
+
+app.post('/api/gemini/worksheet', geminiRateLimit, async (req, res) => {
   const ai = getGeminiClient();
   if (!ai) {
     res.status(503).json({
@@ -285,8 +503,10 @@ app.post('/api/gemini/worksheet', async (req, res) => {
 
   const imageBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
   const imageMimeType = typeof req.body?.imageMimeType === 'string' ? req.body.imageMimeType.trim() : '';
-  const pastedText = typeof req.body?.pastedText === 'string' ? req.body.pastedText.trim().slice(0, 20000) : '';
-  const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 100) : 'Custom Worksheet Quiz';
+  const pastedText =
+    typeof req.body?.pastedText === 'string' ? req.body.pastedText.trim().slice(0, 20000) : '';
+  const title =
+    typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 100) : 'Worksheet Quiz';
 
   const allowedMimes = ['image/jpeg', 'image/png', 'image/webp'];
   if (!imageBase64 && !pastedText) {
@@ -299,8 +519,7 @@ app.post('/api/gemini/worksheet', async (req, res) => {
   }
 
   const inputBlocks: Array<
-    | { type: 'image'; mime_type: string; data: string }
-    | { type: 'text'; text: string }
+    { type: 'image'; mime_type: string; data: string } | { type: 'text'; text: string }
   > = [];
 
   if (imageBase64 && imageMimeType) {
@@ -329,14 +548,15 @@ For every question:
 - Include a concise 2-4 step workedExample.
 - Include a cheerful 1-sentence explanation.
 - Set "passage" to "" when not needed.
-Suggested title: "${title || 'Custom Worksheet Quiz'}"`,
+Suggested title: "${title || 'Worksheet Quiz'}"`,
   });
 
   try {
     const interaction = await ai.interactions.create({
       model: QUESTION_MODEL,
       input: inputBlocks,
-      system_instruction: 'You are an expert Indian CBSE/ICSE Grade 4 teacher turning textbook pages and worksheets into accurate, engaging adaptive quizzes.',
+      system_instruction:
+        'You are an expert Indian CBSE/ICSE Grade 4 teacher turning textbook pages and worksheets into accurate, engaging adaptive quizzes.',
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -355,15 +575,18 @@ Suggested title: "${title || 'Custom Worksheet Quiz'}"`,
     const rawQuestions = Array.isArray(parsed.questions) ? parsed.questions : [];
     const questions = rawQuestions
       .slice(0, 10)
-      .filter((q: { question?: unknown; options?: unknown }) => typeof q?.question === 'string' && Array.isArray(q?.options))
+      .filter(
+        (q: { question?: unknown; options?: unknown }) =>
+          typeof q?.question === 'string' && Array.isArray(q?.options)
+      )
       .map((q: Record<string, unknown>, idx: number) => ({
         id: `custom-${Date.now()}-${idx}`,
         subject: 'custom',
         source: 'gemini-worksheet',
         difficulty: Math.min(3, Math.max(1, Number(q.difficulty) || 2)) as 1 | 2 | 3,
-        topic: String(q.topic || title || 'Worksheet Practice').trim(),
+        topic: String(q.topic || title || 'Worksheet Practice').trim().slice(0, 80),
         passage: typeof q.passage === 'string' ? q.passage.trim() : '',
-        question: String(q.question).trim(),
+        question: String(q.question).trim().slice(0, 800),
         options: (q.options as unknown[]).map((o) => String(o)).slice(0, 4),
         correctIndex: Math.min(3, Math.max(0, Number(q.correctIndex) || 0)),
         hint: String(q.hint || 'Look carefully at the key words in the question.').trim(),
@@ -372,12 +595,16 @@ Suggested title: "${title || 'Custom Worksheet Quiz'}"`,
       }));
 
     if (questions.length === 0) {
-      res.status(502).json({ error: 'Could not extract valid questions from that content. Try a clearer photo or more text.' });
+      res.status(502).json({
+        error: 'Could not extract valid questions from that content. Try a clearer photo or more text.',
+      });
       return;
     }
 
     res.json({
-      title: String(parsed.detectedTitle || title || 'Custom Worksheet Quiz').trim(),
+      id: `quiz-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: String(parsed.detectedTitle || title || 'Worksheet Quiz').trim().slice(0, 120),
+      questionCount: questions.length,
       createdAt: new Date().toISOString(),
       questions,
     });

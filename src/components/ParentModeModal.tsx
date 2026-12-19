@@ -1,19 +1,25 @@
 import { useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
+import type { User } from 'firebase/auth';
 import {
   AlertCircle,
   BarChart3,
   CheckCircle2,
+  Cloud,
   FileText,
+  Flag,
   Lock,
+  LogOut,
   Play,
+  Printer,
   RotateCcw,
   Trash2,
   Unlock,
   Upload,
   X,
 } from 'lucide-react';
-import type { AppState, CoreSubjectId } from '../types';
+import type { AppState, CoreSubjectId, CustomQuiz } from '../types';
+import { SKILL_TREE } from '../data/questionBank';
 import { scanWorksheetToQuiz } from '../services/studyApi';
 
 interface CompressedImage {
@@ -63,24 +69,46 @@ async function compressImageFile(file: File): Promise<CompressedImage> {
 interface ParentModeModalProps {
   state: AppState;
   geminiAvailable: boolean;
+  user: User | null;
+  syncBusy: boolean;
+  syncMessage: string;
+  onGoogleSignIn: () => Promise<void>;
+  onGoogleSignOut: () => Promise<void>;
   onClose: () => void;
   onUpdateState: (updater: (prev: AppState) => AppState) => void;
-  onStartCustomQuiz: () => void;
-  onPracticeTopic: (subject: CoreSubjectId, topic: string) => void;
+  onSaveQuiz: (quiz: CustomQuiz) => void;
+  onDeleteQuiz: (quizId: string) => void;
+  onStartCustomQuiz: (quiz: CustomQuiz) => void;
+  onPracticeSkill: (subject: CoreSubjectId, skillId: string, topicName: string) => void;
+  onClearFlagged: (entryId: string) => void;
+  onClearMissed: (entryId: string) => void;
+  onPinUpdated: (pin: string) => void;
 }
 
 export default function ParentModeModal({
   state,
   geminiAvailable,
+  user,
+  syncBusy,
+  syncMessage,
+  onGoogleSignIn,
+  onGoogleSignOut,
   onClose,
   onUpdateState,
+  onSaveQuiz,
+  onDeleteQuiz,
   onStartCustomQuiz,
-  onPracticeTopic,
+  onPracticeSkill,
+  onClearFlagged,
+  onClearMissed,
+  onPinUpdated,
 }: ParentModeModalProps) {
   const [unlocked, setUnlocked] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'scanner' | 'pin'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'scanner' | 'review' | 'settings'>(
+    'dashboard'
+  );
 
   // Scanner state
   const [quizTitle, setQuizTitle] = useState('');
@@ -90,10 +118,10 @@ export default function ParentModeModal({
   const [scanError, setScanError] = useState('');
   const [scanSuccess, setScanSuccess] = useState('');
 
-  // Inline reset confirm (avoids window.confirm)
+  // Reset confirmation
   const [confirmingReset, setConfirmingReset] = useState(false);
 
-  // PIN change state
+  // PIN settings
   const [newPin, setNewPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
   const [pinSavedMsg, setPinSavedMsg] = useState('');
@@ -138,11 +166,11 @@ export default function ParentModeModal({
         pastedText: pastedText.trim(),
         title: quizTitle.trim() || 'Worksheet Quiz',
       });
-      onUpdateState((prev) => ({
-        ...prev,
-        customQuiz: quiz,
-      }));
-      setScanSuccess(`Created "${quiz.title}" with ${quiz.questions.length} adaptive questions.`);
+      onSaveQuiz(quiz);
+      setScanSuccess(`Saved "${quiz.title}" (${quiz.questions.length} questions) to your library.`);
+      setQuizTitle('');
+      setPastedText('');
+      setSelectedImage(null);
     } catch (err) {
       setScanError(
         err instanceof Error ? err.message : 'Unable to generate quiz right now. Please try again.'
@@ -164,30 +192,41 @@ export default function ParentModeModal({
       setPinSaveErr('The two PIN entries do not match.');
       return;
     }
-    onUpdateState((prev) => ({ ...prev, parentPin: newPin }));
+    onPinUpdated(newPin);
     setNewPin('');
     setConfirmPin('');
     setPinSavedMsg('Parent PIN updated.');
   };
 
-  const topicEntries = Object.entries(state.topicStats).map(([topic, stat]) => {
-    const accuracy = stat.attempts > 0 ? Math.round((stat.correct / stat.attempts) * 100) : 0;
-    return { topic, ...stat, accuracy };
-  });
-  const masteredTopics = topicEntries
-    .filter((t) => t.attempts >= 2 && t.accuracy >= 80)
-    .sort((a, b) => b.accuracy - a.accuracy);
-  const practiceTopics = topicEntries
-    .filter((t) => t.attempts < 2 || t.accuracy < 80)
-    .sort((a, b) => a.accuracy - b.accuracy);
+  const handlePrintRevision = () => {
+    window.print();
+  };
+
+  const skillRows = SKILL_TREE.map((sk) => {
+    const stat = state.skillMastery[sk.id];
+    return {
+      ...sk,
+      smartScore: stat?.smartScore ?? 0,
+      attempts: stat?.attempts ?? 0,
+      correct: stat?.correct ?? 0,
+    };
+  }).filter((row) => row.attempts > 0);
+
+  const proficientSkills = skillRows
+    .filter((r) => r.smartScore >= 80)
+    .sort((a, b) => b.smartScore - a.smartScore);
+  const practiceSkills = skillRows
+    .filter((r) => r.smartScore < 80)
+    .sort((a, b) => a.smartScore - b.smartScore);
+
   const overallAccuracy =
     state.totalAnswered > 0 ? Math.round((state.totalCorrect / state.totalAnswered) * 100) : 0;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl max-w-4xl w-full max-h-[88vh] flex flex-col border border-slate-200 shadow-2xl overflow-hidden animate-settle">
+    <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4 print:static print:bg-white print:p-0">
+      <div className="bg-white rounded-2xl max-w-5xl w-full max-h-[90vh] flex flex-col border border-slate-200 shadow-2xl overflow-hidden animate-settle print:max-h-none print:border-none print:shadow-none print:rounded-none">
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50 print:hidden">
           <div className="flex items-center gap-2.5">
             {unlocked ? (
               <Unlock className="w-4 h-4 text-emerald-600" />
@@ -195,6 +234,11 @@ export default function ParentModeModal({
               <Lock className="w-4 h-4 text-slate-600" />
             )}
             <h2 className="text-lg font-bold text-slate-900">Parent Mode</h2>
+            {user && (
+              <span className="text-xs font-medium text-emerald-700 ml-2">
+                · Cloud sync active ({user.email})
+              </span>
+            )}
           </div>
           <button
             type="button"
@@ -211,7 +255,7 @@ export default function ParentModeModal({
           <form onSubmit={handlePinSubmit} className="p-10 max-w-sm mx-auto w-full text-center">
             <h3 className="text-2xl font-bold text-slate-900 mb-1">Enter 4-digit PIN</h3>
             <p className="text-sm text-slate-500 mb-6">
-              Default PIN is 1234. You can change it inside Parent Mode.
+              Default PIN is 1234. Change it in Settings after unlocking.
             </p>
             <input
               type="password"
@@ -238,12 +282,21 @@ export default function ParentModeModal({
         ) : (
           <>
             {/* Navigation Tabs */}
-            <div className="flex items-center gap-1 px-6 pt-3 border-b border-slate-200 bg-white">
+            <div className="flex items-center gap-1 px-6 pt-3 border-b border-slate-200 bg-white overflow-x-auto print:hidden">
               {(
                 [
                   { id: 'dashboard', label: 'Mastery Dashboard', icon: BarChart3 },
-                  { id: 'scanner', label: 'Worksheet Scanner', icon: Upload },
-                  { id: 'pin', label: 'PIN Settings', icon: Lock },
+                  {
+                    id: 'scanner',
+                    label: `Worksheets (${state.customQuizzes.length})`,
+                    icon: Upload,
+                  },
+                  {
+                    id: 'review',
+                    label: `Revision & Flags (${state.missedQuestions.length + state.flaggedQuestions.length})`,
+                    icon: Flag,
+                  },
+                  { id: 'settings', label: 'Cloud & PIN', icon: Cloud },
                 ] as const
               ).map((tab) => {
                 const Icon = tab.icon;
@@ -266,11 +319,10 @@ export default function ParentModeModal({
               })}
             </div>
 
-            {/* Body */}
+            {/* Tab Content */}
             <div className="p-6 overflow-y-auto flex-1 space-y-6">
               {activeTab === 'dashboard' && (
                 <>
-                  {/* Summary Metrics */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pb-5 border-b border-slate-200">
                     <div>
                       <p className="text-xs font-medium text-slate-500">Total XP</p>
@@ -279,52 +331,52 @@ export default function ParentModeModal({
                       </p>
                     </div>
                     <div>
-                      <p className="text-xs font-medium text-slate-500">Overall Accuracy</p>
+                      <p className="text-xs font-medium text-slate-500">Accuracy</p>
                       <p className="text-2xl font-bold text-slate-900 tabular-nums mt-0.5">
                         {overallAccuracy}%
                       </p>
                     </div>
                     <div>
-                      <p className="text-xs font-medium text-slate-500">Questions Solved</p>
+                      <p className="text-xs font-medium text-slate-500">Daily Goal</p>
                       <p className="text-2xl font-bold text-slate-900 tabular-nums mt-0.5">
-                        {state.totalCorrect} / {state.totalAnswered}
+                        {state.dailyAnswered}/{state.dailyGoal}
                       </p>
                     </div>
                     <div>
-                      <p className="text-xs font-medium text-slate-500">Adaptive Levels</p>
-                      <p className="text-sm font-bold text-slate-900 tabular-nums mt-2">
-                        Math L{state.difficultyBySubject.math} · Eng L
-                        {state.difficultyBySubject.english} · Sci L{state.difficultyBySubject.evs}
+                      <p className="text-xs font-medium text-slate-500">Day Streak</p>
+                      <p className="text-2xl font-bold text-slate-900 tabular-nums mt-0.5">
+                        {state.dayStreak}d
                       </p>
                     </div>
                   </div>
 
-                  {/* Two-Column Topic Breakdown */}
+                  {/* Two-Column SmartScore Breakdown */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                     <div>
                       <div className="flex items-center gap-2 text-sm font-bold text-emerald-800 mb-3">
                         <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                        Topics Mastered ({masteredTopics.length})
+                        Proficient & Mastered ({proficientSkills.length})
                       </div>
-                      {masteredTopics.length === 0 ? (
+                      {proficientSkills.length === 0 ? (
                         <p className="text-sm text-slate-500 py-4 border-t border-slate-100">
-                          Topics with at least 80% accuracy across 2 or more questions appear here.
+                          Skills with SmartScore 80 or above appear here.
                         </p>
                       ) : (
                         <div className="divide-y divide-slate-100 border-t border-slate-200">
-                          {masteredTopics.map((t) => (
+                          {proficientSkills.map((sk) => (
                             <div
-                              key={t.topic}
+                              key={sk.id}
                               className="flex items-center justify-between py-3 gap-3"
                             >
                               <div>
-                                <p className="text-sm font-semibold text-slate-900">{t.topic}</p>
+                                <p className="text-sm font-semibold text-slate-900">{sk.name}</p>
                                 <p className="text-xs text-slate-500 capitalize">
-                                  {t.subject === 'evs' ? 'Science & EVS' : t.subject}
+                                  {sk.subject === 'evs' ? 'Science & EVS' : sk.subject} ·{' '}
+                                  {sk.correct}/{sk.attempts} right
                                 </p>
                               </div>
                               <span className="text-sm font-bold text-emerald-700 tabular-nums whitespace-nowrap">
-                                {t.accuracy}% ({t.correct}/{t.attempts})
+                                {sk.smartScore}/100
                               </span>
                             </div>
                           ))}
@@ -335,37 +387,35 @@ export default function ParentModeModal({
                     <div>
                       <div className="flex items-center gap-2 text-sm font-bold text-amber-800 mb-3">
                         <AlertCircle className="w-4 h-4 text-amber-600" />
-                        Topics Needing Practice ({practiceTopics.length})
+                        Needs Practice ({practiceSkills.length})
                       </div>
-                      {practiceTopics.length === 0 ? (
+                      {practiceSkills.length === 0 ? (
                         <p className="text-sm text-slate-500 py-4 border-t border-slate-100">
-                          Topics below 80% accuracy will appear here for focused revision.
+                          Any practised skill below SmartScore 80 appears here with a Practice button.
                         </p>
                       ) : (
                         <div className="divide-y divide-slate-100 border-t border-slate-200">
-                          {practiceTopics.map((t) => (
+                          {practiceSkills.map((sk) => (
                             <div
-                              key={t.topic}
+                              key={sk.id}
                               className="flex items-center justify-between py-3 gap-3"
                             >
                               <div>
-                                <p className="text-sm font-semibold text-slate-900">{t.topic}</p>
+                                <p className="text-sm font-semibold text-slate-900">{sk.name}</p>
                                 <p className="text-xs text-slate-500 tabular-nums">
-                                  {t.accuracy}% ({t.correct}/{t.attempts})
+                                  Score {sk.smartScore}/100 · {sk.correct}/{sk.attempts} right
                                 </p>
                               </div>
-                              {t.subject !== 'custom' && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    onPracticeTopic(t.subject as CoreSubjectId, t.topic);
-                                    onClose();
-                                  }}
-                                  className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
-                                >
-                                  Practice
-                                </button>
-                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onPracticeSkill(sk.subject, sk.id, sk.name);
+                                  onClose();
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                              >
+                                Practice
+                              </button>
                             </div>
                           ))}
                         </div>
@@ -373,11 +423,26 @@ export default function ParentModeModal({
                     </div>
                   </div>
 
-                  {/* Reset Progress */}
-                  <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                    <p className="text-xs text-slate-500">
-                      All accuracy history and arcade best scores are stored locally on this laptop.
-                    </p>
+                  {/* Daily Goal & Reset Row */}
+                  <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                      <span>Daily target:</span>
+                      {[10, 15, 20, 25].map((goal) => (
+                        <button
+                          key={goal}
+                          type="button"
+                          onClick={() => onUpdateState((prev) => ({ ...prev, dailyGoal: goal }))}
+                          className={`px-2.5 py-1 rounded-md border tabular-nums transition-colors ${
+                            state.dailyGoal === goal
+                              ? 'bg-slate-900 border-slate-900 text-white'
+                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          {goal} Qs
+                        </button>
+                      ))}
+                    </div>
+
                     {!confirmingReset ? (
                       <button
                         type="button"
@@ -389,9 +454,7 @@ export default function ParentModeModal({
                       </button>
                     ) : (
                       <div className="flex items-center gap-2">
-                        <span className="text-xs font-semibold text-slate-700">
-                          Clear all XP and topic history?
-                        </span>
+                        <span className="text-xs font-semibold text-slate-700">Reset all XP & skills?</span>
                         <button
                           type="button"
                           onClick={() => {
@@ -403,14 +466,16 @@ export default function ParentModeModal({
                               streakToGame: 0,
                               consecutiveCorrect: 0,
                               consecutiveWrong: 0,
-                              topicStats: {},
+                              dailyAnswered: 0,
+                              dayStreak: 0,
+                              skillMastery: {},
                               difficultyBySubject: { math: 1, english: 1, evs: 1, custom: 1 },
                             }));
                             setConfirmingReset(false);
                           }}
                           className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
                         >
-                          Confirm Reset
+                          Confirm
                         </button>
                         <button
                           type="button"
@@ -426,196 +491,325 @@ export default function ParentModeModal({
               )}
 
               {activeTab === 'scanner' && (
-                <div className="space-y-5">
-                  <div>
-                    <h3 className="text-base font-bold text-slate-900">
-                      Turn a textbook page or worksheet into a 10-question quiz
-                    </h3>
-                    <p className="text-sm text-slate-600 mt-1">
-                      Upload a photo or paste chapter text below. BrainSpark will generate 3 Warm-Up, 4 Explorer, and 3 Champion questions for Grade 4.
-                    </p>
-                    {!geminiAvailable && (
-                      <p className="mt-2 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                        Note: The server Gemini API key is not configured yet, so scanning is currently unavailable.
+                <div className="space-y-6">
+                  <div className="space-y-4 pb-6 border-b border-slate-200">
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900">
+                        Scan a school chapter or worksheet
+                      </h3>
+                      <p className="text-sm text-slate-600 mt-0.5">
+                        Upload a photo or paste chapter text to save a 10-question adaptive quiz to your library.
                       </p>
-                    )}
-                  </div>
+                      {!geminiAvailable && (
+                        <p className="mt-2 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                          Server Gemini API key is not configured yet. Scanning requires GEMINI_API_KEY in Settings &gt; Secrets.
+                        </p>
+                      )}
+                    </div>
 
-                  <div>
-                    <label
-                      htmlFor="worksheet-title"
-                      className="block text-xs font-semibold text-slate-700 mb-1.5"
-                    >
-                      Quiz title
-                    </label>
                     <input
-                      id="worksheet-title"
                       type="text"
                       value={quizTitle}
                       onChange={(e) => setQuizTitle(e.target.value)}
-                      placeholder="e.g., Chapter 6: Fractions and Decimals"
+                      placeholder="Quiz title (e.g., Unit Test 2: Fractions & Perimeter)"
                       className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:border-blue-600 focus:outline-none"
                     />
-                  </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
-                    <label className="flex flex-col items-center justify-center p-6 rounded-xl border-2 border-dashed border-slate-300 hover:border-blue-500 bg-slate-50 cursor-pointer transition-colors text-center">
-                      <Upload className="w-7 h-7 text-blue-600 mb-2" />
-                      <span className="text-sm font-semibold text-slate-800">
-                        {selectedImage ? selectedImage.name : 'Upload worksheet photo'}
-                      </span>
-                      <span className="text-xs text-slate-500 mt-1">JPG, PNG, or WebP</span>
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        onChange={handleImageUpload}
-                        className="hidden"
-                      />
-                      {selectedImage && (
-                        <img
-                          src={selectedImage.previewUrl}
-                          alt="Uploaded worksheet preview"
-                          className="mt-3 max-h-36 rounded-lg border border-slate-200 object-contain"
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
+                      <label className="flex flex-col items-center justify-center p-5 rounded-xl border-2 border-dashed border-slate-300 hover:border-blue-500 bg-slate-50 cursor-pointer transition-colors text-center">
+                        <Upload className="w-6 h-6 text-blue-600 mb-2" />
+                        <span className="text-sm font-semibold text-slate-800">
+                          {selectedImage ? selectedImage.name : 'Upload worksheet photo'}
+                        </span>
+                        <span className="text-xs text-slate-500 mt-1">JPG, PNG, or WebP</span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          onChange={handleImageUpload}
+                          className="hidden"
                         />
-                      )}
-                    </label>
-
-                    <div className="flex flex-col">
-                      <label
-                        htmlFor="worksheet-text"
-                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 mb-1.5"
-                      >
-                        <FileText className="w-3.5 h-3.5" />
-                        Or paste chapter / worksheet text
+                        {selectedImage && (
+                          <img
+                            src={selectedImage.previewUrl}
+                            alt="Uploaded worksheet preview"
+                            className="mt-3 max-h-32 rounded-lg border border-slate-200 object-contain"
+                          />
+                        )}
                       </label>
-                      <textarea
-                        id="worksheet-text"
-                        rows={7}
-                        value={pastedText}
-                        onChange={(e) => setPastedText(e.target.value)}
-                        placeholder="Paste textbook paragraphs, vocabulary lists, or math word problems..."
-                        className="flex-1 w-full p-3.5 rounded-xl border border-slate-300 text-sm focus:border-blue-600 focus:outline-none resize-none"
-                      />
-                    </div>
-                  </div>
 
-                  {scanError && (
-                    <div
-                      role="alert"
-                      className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm font-medium"
-                    >
-                      {scanError}
+                      <div className="flex flex-col">
+                        <label
+                          htmlFor="worksheet-text"
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 mb-1.5"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          Or paste chapter text
+                        </label>
+                        <textarea
+                          id="worksheet-text"
+                          rows={5}
+                          value={pastedText}
+                          onChange={(e) => setPastedText(e.target.value)}
+                          placeholder="Paste textbook paragraphs, vocabulary words, or math problems..."
+                          className="flex-1 w-full p-3 rounded-xl border border-slate-300 text-sm focus:border-blue-600 focus:outline-none resize-none"
+                        />
+                      </div>
                     </div>
-                  )}
 
-                  {scanSuccess && (
-                    <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm font-medium">
-                      {scanSuccess}
-                    </div>
-                  )}
+                    {scanError && (
+                      <p className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                        {scanError}
+                      </p>
+                    )}
+                    {scanSuccess && (
+                      <p className="text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                        {scanSuccess}
+                      </p>
+                    )}
 
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
                     <button
                       type="button"
                       disabled={isGenerating || !geminiAvailable}
                       onClick={handleGenerateQuiz}
-                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold text-sm transition-colors whitespace-nowrap"
+                      className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold text-sm transition-colors whitespace-nowrap"
                     >
-                      {isGenerating ? 'Generating 10 questions...' : 'Generate 10-Question Quiz'}
+                      {isGenerating ? 'Scanning & generating quiz...' : 'Generate & Save 10-Question Quiz'}
                     </button>
+                  </div>
 
-                    {state.customQuiz && (
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onStartCustomQuiz();
-                            onClose();
-                          }}
-                          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm transition-colors whitespace-nowrap"
-                        >
-                          <Play className="w-4 h-4" />
-                          Start “{state.customQuiz.title}”
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateState((prev) => ({
-                              ...prev,
-                              customQuiz: null,
-                            }))
-                          }
-                          aria-label="Delete saved custom quiz"
-                          title="Delete saved worksheet quiz"
-                          className="p-2.5 rounded-xl border border-slate-200 text-slate-500 hover:text-rose-700 hover:bg-rose-50 transition-colors"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                  {/* Saved Quiz Library */}
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 mb-3">
+                      Saved Worksheet Quizzes ({state.customQuizzes.length})
+                    </h3>
+                    {state.customQuizzes.length === 0 ? (
+                      <p className="text-sm text-slate-500">
+                        Generated chapter quizzes will be saved here so your child can revisit them before exams.
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-slate-100 border-t border-slate-200">
+                        {state.customQuizzes.map((quiz) => (
+                          <div
+                            key={quiz.id}
+                            className="flex flex-wrap items-center justify-between gap-3 py-3.5"
+                          >
+                            <div>
+                              <p className="text-sm font-semibold text-slate-900">{quiz.title}</p>
+                              <p className="text-xs text-slate-500 tabular-nums">
+                                {quiz.questions.length} questions · Saved{' '}
+                                {new Date(quiz.createdAt).toLocaleDateString()}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onStartCustomQuiz(quiz);
+                                  onClose();
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                              >
+                                <Play className="w-3.5 h-3.5" />
+                                Launch
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteQuiz(quiz.id)}
+                                aria-label={`Delete ${quiz.title}`}
+                                className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-rose-700 hover:bg-rose-50 transition-colors"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
                       </div>
                     )}
                   </div>
                 </div>
               )}
 
-              {activeTab === 'pin' && (
-                <form onSubmit={handleChangePin} className="max-w-sm space-y-4">
-                  <div>
-                    <h3 className="text-base font-bold text-slate-900">Change Parent PIN</h3>
-                    <p className="text-sm text-slate-600 mt-1">
-                      Protect the mastery dashboard and worksheet scanner with your own 4-digit code.
-                    </p>
+              {activeTab === 'review' && (
+                <div className="space-y-7">
+                  {/* Printable Missed Questions Sheet */}
+                  <div className="print-area">
+                    <div className="flex flex-wrap items-center justify-between gap-3 mb-3 print:mb-4">
+                      <div>
+                        <h3 className="text-base font-bold text-slate-900">
+                          Missed Questions Revision Sheet ({state.missedQuestions.length})
+                        </h3>
+                        <p className="text-xs text-slate-500">
+                          Print this 1-page summary before unit tests to review tricky questions together.
+                        </p>
+                      </div>
+                      {state.missedQuestions.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={handlePrintRevision}
+                          className="print:hidden inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          Print Revision Sheet
+                        </button>
+                      )}
+                    </div>
+
+                    {state.missedQuestions.length === 0 ? (
+                      <p className="text-sm text-slate-500 py-3 border-t border-slate-200">
+                        No missed questions recorded yet.
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-slate-200 border-t border-slate-200">
+                        {state.missedQuestions.map((m) => (
+                          <div key={m.id} className="py-3.5 flex items-start justify-between gap-4">
+                            <div className="space-y-1">
+                              <p className="text-xs font-semibold text-slate-500">
+                                {m.topic} · {m.subject === 'evs' ? 'Science' : m.subject}
+                              </p>
+                              <p className="text-sm font-semibold text-slate-900">{m.question}</p>
+                              <p className="text-xs font-bold text-emerald-700">
+                                Answer: {m.correctAnswer}
+                              </p>
+                              {m.workedExample && (
+                                <p className="text-xs font-mono text-slate-600 whitespace-pre-line bg-slate-50 p-2 rounded-lg border border-slate-200">
+                                  {m.workedExample}
+                                </p>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => onClearMissed(m.id)}
+                              aria-label="Remove missed question"
+                              className="print:hidden p-1.5 rounded-lg text-slate-400 hover:text-rose-700 hover:bg-rose-50 transition-colors shrink-0"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
-                  <div>
-                    <label
-                      htmlFor="new-pin"
-                      className="block text-xs font-semibold text-slate-700 mb-1.5"
-                    >
-                      New 4-digit PIN
-                    </label>
+                  {/* Flagged Questions Review Queue */}
+                  <div className="print:hidden pt-4 border-t border-slate-200">
+                    <h3 className="text-base font-bold text-slate-900 mb-1">
+                      Reported Questions ({state.flaggedQuestions.length})
+                    </h3>
+                    <p className="text-xs text-slate-500 mb-3">
+                      Questions your child flagged as confusing or incorrect.
+                    </p>
+                    {state.flaggedQuestions.length === 0 ? (
+                      <p className="text-sm text-slate-500">No questions flagged right now.</p>
+                    ) : (
+                      <div className="divide-y divide-slate-200 border-t border-slate-200">
+                        {state.flaggedQuestions.map((f) => (
+                          <div key={f.id} className="py-3 flex items-start justify-between gap-4">
+                            <div>
+                              <p className="text-xs font-semibold text-amber-800">
+                                {f.topic} · “{f.reason}”
+                              </p>
+                              <p className="text-sm text-slate-800 mt-0.5">{f.question}</p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => onClearFlagged(f.id)}
+                              className="px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
+                            >
+                              Dismiss
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {activeTab === 'settings' && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                  {/* Cloud Sync */}
+                  <div className="space-y-4">
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900">
+                        Google Cloud Sync (Free Tier)
+                      </h3>
+                      <p className="text-sm text-slate-600 mt-1">
+                        Sign in with Google to back up your child’s SmartScores, streaks, saved worksheet library, and revision sheets across devices.
+                      </p>
+                    </div>
+
+                    {syncMessage && (
+                      <p className="text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded-lg px-3 py-2">
+                        {syncMessage}
+                      </p>
+                    )}
+
+                    {!user ? (
+                      <button
+                        type="button"
+                        disabled={syncBusy}
+                        onClick={onGoogleSignIn}
+                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-semibold transition-colors"
+                      >
+                        <Cloud className="w-4 h-4" />
+                        {syncBusy ? 'Connecting...' : 'Sign in with Google to Sync'}
+                      </button>
+                    ) : (
+                      <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 space-y-3">
+                        <div className="text-sm text-emerald-950">
+                          <p className="font-bold">Signed in as {user.displayName || 'Parent'}</p>
+                          <p className="text-xs opacity-80">{user.email}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={onGoogleSignOut}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white border border-emerald-300 text-emerald-900 hover:bg-emerald-100 text-xs font-semibold transition-colors"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          Sign out
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* PIN Change */}
+                  <form onSubmit={handleChangePin} className="space-y-4">
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900">Change 4-Digit PIN</h3>
+                      <p className="text-sm text-slate-600 mt-1">
+                        Update the PIN required to unlock Parent Mode.
+                      </p>
+                    </div>
                     <input
-                      id="new-pin"
                       type="password"
                       inputMode="numeric"
                       maxLength={4}
                       value={newPin}
                       onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ''))}
-                      className="keycap w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-base tracking-[0.35em] focus:border-blue-600 focus:outline-none"
+                      placeholder="New 4-digit PIN"
+                      className="keycap w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm tracking-[0.35em] focus:border-blue-600 focus:outline-none"
                     />
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="confirm-pin"
-                      className="block text-xs font-semibold text-slate-700 mb-1.5"
-                    >
-                      Confirm new PIN
-                    </label>
                     <input
-                      id="confirm-pin"
                       type="password"
                       inputMode="numeric"
                       maxLength={4}
                       value={confirmPin}
                       onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, ''))}
-                      className="keycap w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-base tracking-[0.35em] focus:border-blue-600 focus:outline-none"
+                      placeholder="Confirm new PIN"
+                      className="keycap w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm tracking-[0.35em] focus:border-blue-600 focus:outline-none"
                     />
-                  </div>
-
-                  {pinSaveErr && (
-                    <p className="text-xs font-semibold text-rose-700">{pinSaveErr}</p>
-                  )}
-                  {pinSavedMsg && (
-                    <p className="text-xs font-semibold text-emerald-700">{pinSavedMsg}</p>
-                  )}
-
-                  <button
-                    type="submit"
-                    className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm transition-colors"
-                  >
-                    Save PIN
-                  </button>
-                </form>
+                    {pinSaveErr && <p className="text-xs font-semibold text-rose-700">{pinSaveErr}</p>}
+                    {pinSavedMsg && (
+                      <p className="text-xs font-semibold text-emerald-700">{pinSavedMsg}</p>
+                    )}
+                    <button
+                      type="submit"
+                      className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold transition-colors"
+                    >
+                      Save PIN
+                    </button>
+                  </form>
+                </div>
               )}
             </div>
           </>

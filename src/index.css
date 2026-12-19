@@ -77,3 +77,14 @@
     animation: none;
   }
 }
+
+@media print {
+  header,
+  main,
+  nav {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+  }
+}

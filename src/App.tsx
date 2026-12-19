@@ -1,20 +1,62 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import type { User } from 'firebase/auth';
 import {
   ArrowRight,
   CheckCircle2,
+  Flag,
+  Layers,
   Lightbulb,
   Lock,
+  MessageSquarePlus,
   Star,
   Volume2,
   VolumeX,
   XCircle,
 } from 'lucide-react';
-import type { AppState, CoreSubjectId, DifficultyLevel, QuizQuestion, SubjectId } from './types';
-import { DIFFICULTY_META, FALLBACK_QUESTIONS, SUBJECTS } from './data/questionBank';
-import { loadAppState, saveAppState } from './utils/storage';
+import type {
+  AppState,
+  CoreSubjectId,
+  CustomQuiz,
+  DifficultyLevel,
+  ExplainResult,
+  FlaggedQuestion,
+  MissedQuestion,
+  QuizQuestion,
+  SubjectId,
+} from './types';
+import { DIFFICULTY_META, FALLBACK_QUESTIONS, SKILL_TREE, SUBJECTS } from './data/questionBank';
+import {
+  calculateNextSmartScore,
+  getTodayIso,
+  loadAppState,
+  saveAppState,
+} from './utils/storage';
 import { playSound } from './utils/sound';
-import { checkServerHealth, requestAdaptiveQuestion, requestHintFromCoach } from './services/studyApi';
+import {
+  checkServerHealth,
+  evaluateExplanation,
+  requestAdaptiveQuestion,
+  requestHintFromCoach,
+} from './services/studyApi';
+import {
+  auth,
+  deleteFlaggedQuestionCloud,
+  deleteMissedQuestionCloud,
+  deleteWorksheetQuizCloud,
+  loadCloudBundle,
+  saveFlaggedQuestionCloud,
+  saveMissedQuestionCloud,
+  saveParentPinCloud,
+  saveUserProgressCloud,
+  saveWorksheetQuizCloud,
+  signInWithGoogle,
+  signOutAccount,
+  testConnection,
+} from './lib/firebase';
 import ScratchpadCanvas from './components/ScratchpadCanvas';
+import QuestionVisual from './components/QuestionVisual';
+import SkillTreeModal from './components/SkillTreeModal';
 import RewardMiniGame from './components/RewardMiniGame';
 import ParentModeModal from './components/ParentModeModal';
 
@@ -22,8 +64,18 @@ export default function App() {
   const [appState, setAppState] = useState<AppState>(() => loadAppState());
   const [geminiAvailable, setGeminiAvailable] = useState(false);
 
+  // Firebase Auth & Sync state
+  const [user, setUser] = useState<User | null>(null);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncMessage, setSyncMessage] = useState('');
+  const hasHydratedCloudRef = useRef(false);
+  const syncTimerRef = useRef<number | null>(null);
+
+  // Active study session
   const [activeSubject, setActiveSubject] = useState<SubjectId>('math');
+  const [activeSkillId, setActiveSkillId] = useState<string | null>(null);
   const [topicFocus, setTopicFocus] = useState('');
+  const [activeCustomQuizId, setActiveCustomQuizId] = useState<string | null>(null);
   const [customIndex, setCustomIndex] = useState(0);
   const [questionCount, setQuestionCount] = useState(1);
 
@@ -35,14 +87,28 @@ export default function App() {
   const [submitted, setSubmitted] = useState(false);
   const [isCorrect, setIsCorrect] = useState(false);
 
+  // Hint Coach
   const [hintLevel, setHintLevel] = useState(0);
   const [hintText, setHintText] = useState('');
   const [loadingHint, setLoadingHint] = useState(false);
 
+  // Adaptive feedback & Explain-Back bonus
   const [adaptiveNotice, setAdaptiveNotice] = useState('');
   const [workedExampleText, setWorkedExampleText] = useState('');
   const [nudgeMessage, setNudgeMessage] = useState('');
+  const [showExplainBox, setShowExplainBox] = useState(false);
+  const [explainText, setExplainText] = useState('');
+  const [explainBusy, setExplainBusy] = useState(false);
+  const [explainResult, setExplainResult] = useState<ExplainResult | null>(null);
 
+  // Audio Read-Aloud & Question Report
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [showReportForm, setShowReportForm] = useState(false);
+  const [reportReason, setReportReason] = useState('');
+  const [reportedIds, setReportedIds] = useState<string[]>([]);
+
+  // Modals
+  const [showSkillTree, setShowSkillTree] = useState(false);
   const [showMiniGame, setShowMiniGame] = useState(false);
   const [showParentModal, setShowParentModal] = useState(false);
 
@@ -50,42 +116,167 @@ export default function App() {
   const gameUnlockTimerRef = useRef<number | null>(null);
   const appStateRef = useRef(appState);
 
+  // Persist locally on change
   useEffect(() => {
     appStateRef.current = appState;
     saveAppState(appState);
   }, [appState]);
 
+  // Debounced cloud progress write when signed in (quota-safe: >= 1.8s debounce)
+  const scheduleCloudProgressSave = useCallback((nextState: AppState, currentUser: User | null) => {
+    if (!currentUser || !hasHydratedCloudRef.current) return;
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+    }
+    syncTimerRef.current = window.setTimeout(() => {
+      saveUserProgressCloud(
+        currentUser.uid,
+        nextState,
+        currentUser.displayName || 'Student'
+      ).catch(() => {
+        // Error logged structurally inside firebase.ts
+      });
+    }, 1800);
+  }, []);
+
+  const updateState = useCallback(
+    (updater: (prev: AppState) => AppState) => {
+      setAppState((prev) => {
+        const next = updater(prev);
+        scheduleCloudProgressSave(next, user);
+        return next;
+      });
+    },
+    [scheduleCloudProgressSave, user]
+  );
+
+  // Startup connectivity probe + Auth subscription
   useEffect(() => {
+    testConnection();
+    const unsub = onAuthStateChanged(auth, async (nextUser) => {
+      setUser(nextUser);
+      if (!nextUser) {
+        hasHydratedCloudRef.current = false;
+        return;
+      }
+      setSyncBusy(true);
+      setSyncMessage('Syncing cloud progress...');
+      try {
+        const bundle = await loadCloudBundle(nextUser.uid);
+        if (bundle.progress) {
+          setAppState((prev) => ({
+            ...prev,
+            ...bundle.progress,
+            dailyDate: getTodayIso(),
+            dailyAnswered:
+              bundle.progress?.dailyDate === getTodayIso()
+                ? bundle.progress.dailyAnswered ?? prev.dailyAnswered
+                : 0,
+            customQuizzes: bundle.quizzes,
+            missedQuestions: bundle.missed,
+            flaggedQuestions: bundle.flagged,
+          }));
+          setSyncMessage('Synced from your Google account.');
+        } else {
+          // First-time cloud user: seed cloud doc with current local progress
+          await saveUserProgressCloud(
+            nextUser.uid,
+            appStateRef.current,
+            nextUser.displayName || 'Student'
+          );
+          setSyncMessage('Cloud backup created and synced.');
+        }
+        hasHydratedCloudRef.current = true;
+      } catch {
+        setSyncMessage('Could not sync right now. Local progress is still safe.');
+      } finally {
+        setSyncBusy(false);
+      }
+    });
     return () => {
-      if (gameUnlockTimerRef.current !== null) {
-        window.clearTimeout(gameUnlockTimerRef.current);
+      unsub();
+      if (syncTimerRef.current !== null) window.clearTimeout(syncTimerRef.current);
+      if (gameUnlockTimerRef.current !== null) window.clearTimeout(gameUnlockTimerRef.current);
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
       }
     };
   }, []);
 
+  const stopSpeaking = useCallback(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setIsSpeaking(false);
+  }, []);
+
+  const handleReadAloud = useCallback(() => {
+    if (!currentQuestion || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (isSpeaking) {
+      stopSpeaking();
+      return;
+    }
+    const text = [currentQuestion.passage, currentQuestion.question].filter(Boolean).join('. ');
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.rate = 0.94;
+    utterance.pitch = 1.02;
+    utterance.lang = 'en-IN';
+    utterance.onend = () => setIsSpeaking(false);
+    utterance.onerror = () => setIsSpeaking(false);
+    window.speechSynthesis.cancel();
+    setIsSpeaking(true);
+    window.speechSynthesis.speak(utterance);
+  }, [currentQuestion, isSpeaking, stopSpeaking]);
+
   const pickBankQuestion = useCallback(
-    (subject: CoreSubjectId, difficulty: DifficultyLevel, focusTopic = ''): QuizQuestion => {
+    (
+      subject: CoreSubjectId,
+      difficulty: DifficultyLevel,
+      focusSkillId: string | null = null
+    ): QuizQuestion => {
       const pool = FALLBACK_QUESTIONS.filter((q) => q.subject === subject);
       let candidates = pool.filter(
         (q) =>
+          (!focusSkillId || q.skillId === focusSkillId) &&
           q.difficulty === difficulty &&
-          (!focusTopic || q.topic === focusTopic) &&
           !recentQuestionsRef.current.slice(-5).includes(q.question)
       );
-      if (candidates.length === 0) {
+      if (candidates.length === 0 && focusSkillId) {
         candidates = pool.filter(
           (q) =>
-            (!focusTopic || q.topic === focusTopic) &&
+            q.skillId === focusSkillId &&
             !recentQuestionsRef.current.slice(-4).includes(q.question)
         );
       }
       if (candidates.length === 0) {
-        candidates = pool.filter((q) => q.difficulty === difficulty);
+        candidates = pool.filter(
+          (q) =>
+            q.difficulty === difficulty &&
+            !recentQuestionsRef.current.slice(-5).includes(q.question)
+        );
       }
       if (candidates.length === 0) {
-        candidates = pool;
+        candidates = pool.filter((q) => !recentQuestionsRef.current.slice(-3).includes(q.question));
       }
+      if (candidates.length === 0) candidates = pool;
       return candidates[Math.floor(Math.random() * candidates.length)];
+    },
+    []
+  );
+
+  // Spaced repetition: in Smart Mix mode, pick a practised weak skill (< 80) ~35% of the time
+  const chooseSpacedRepetitionSkill = useCallback(
+    (subject: CoreSubjectId): { skillId: string; name: string } | null => {
+      const weakSkills = SKILL_TREE.filter((sk) => {
+        if (sk.subject !== subject) return false;
+        const stat = appStateRef.current.skillMastery[sk.id];
+        return stat && stat.attempts > 0 && stat.smartScore < 80;
+      });
+      if (weakSkills.length > 0 && Math.random() < 0.35) {
+        const chosen = weakSkills[Math.floor(Math.random() * weakSkills.length)];
+        return { skillId: chosen.id, name: chosen.name };
+      }
+      return null;
     },
     []
   );
@@ -94,7 +285,9 @@ export default function App() {
     async (opts: {
       subject: SubjectId;
       difficulty: DifficultyLevel;
+      skillId?: string | null;
       focusTopic?: string;
+      customQuiz?: CustomQuiz;
       customIdx?: number;
       useGemini?: boolean;
       incrementCounter?: boolean;
@@ -102,12 +295,15 @@ export default function App() {
       const {
         subject,
         difficulty,
-        focusTopic = '',
+        skillId = activeSkillId,
+        focusTopic = topicFocus,
+        customQuiz,
         customIdx,
         useGemini = geminiAvailable,
         incrementCounter = true,
       } = opts;
 
+      stopSpeaking();
       setSelectedOption(null);
       setSubmitted(false);
       setIsCorrect(false);
@@ -115,21 +311,35 @@ export default function App() {
       setHintText('');
       setNudgeMessage('');
       setQuestionNotice('');
+      setShowExplainBox(false);
+      setExplainText('');
+      setExplainResult(null);
+      setShowReportForm(false);
+      setReportReason('');
 
       if (incrementCounter) {
         setQuestionCount((c) => c + 1);
       }
 
-      const customQuiz = appStateRef.current.customQuiz;
-      if (subject === 'custom' && customQuiz?.questions.length) {
-        const nextIdx =
-          customIdx !== undefined ? customIdx : (customIndex + 1) % customQuiz.questions.length;
-        setCustomIndex(nextIdx);
-        setCurrentQuestion(customQuiz.questions[nextIdx]);
-        return;
+      if (subject === 'custom') {
+        const quizObj =
+          customQuiz ??
+          appStateRef.current.customQuizzes.find((q) => q.id === activeCustomQuizId) ??
+          appStateRef.current.customQuizzes[0];
+        if (quizObj && quizObj.questions.length > 0) {
+          const idx =
+            customIdx !== undefined ? customIdx : (customIndex + 1) % quizObj.questions.length;
+          setActiveCustomQuizId(quizObj.id);
+          setCustomIndex(idx);
+          setCurrentQuestion(quizObj.questions[idx]);
+          return;
+        }
       }
 
       const coreSubject: CoreSubjectId = subject === 'custom' ? 'math' : subject;
+      const spacedTarget = !skillId ? chooseSpacedRepetitionSkill(coreSubject) : null;
+      const effectiveSkillId = skillId ?? spacedTarget?.skillId ?? null;
+      const effectiveTopic = focusTopic || spacedTarget?.name || '';
 
       if (useGemini) {
         setLoadingQuestion(true);
@@ -137,36 +347,54 @@ export default function App() {
           const aiQ = await requestAdaptiveQuestion({
             subject: coreSubject,
             difficulty,
-            topicFocus: focusTopic || undefined,
+            skillId: effectiveSkillId || undefined,
+            topicFocus: effectiveTopic || undefined,
             recentQuestions: recentQuestionsRef.current,
           });
           recentQuestionsRef.current = [...recentQuestionsRef.current.slice(-8), aiQ.question];
-          setCurrentQuestion(aiQ);
+          setCurrentQuestion({
+            ...aiQ,
+            skillId: effectiveSkillId || aiQ.skillId,
+          });
+          if (spacedTarget) {
+            setQuestionNotice(`Quick review from ${spacedTarget.name} (spaced repetition)`);
+          }
           setLoadingQuestion(false);
           return;
         } catch (err) {
           setQuestionNotice(
             err instanceof Error
-              ? `${err.message} Showing a practice question from the Grade 4 bank instead.`
-              : 'Loaded a question from the Grade 4 practice bank.'
+              ? `${err.message} Showing a curated Grade 4 question instead.`
+              : 'Showing a curated Grade 4 question.'
           );
         }
         setLoadingQuestion(false);
       }
 
-      const fallback = pickBankQuestion(coreSubject, difficulty, focusTopic);
+      const fallback = pickBankQuestion(coreSubject, difficulty, effectiveSkillId);
       recentQuestionsRef.current = [...recentQuestionsRef.current.slice(-8), fallback.question];
       setCurrentQuestion(fallback);
+      if (spacedTarget && fallback.skillId === spacedTarget.skillId) {
+        setQuestionNotice(`Quick review from ${spacedTarget.name} (spaced repetition)`);
+      }
     },
-    [customIndex, geminiAvailable, pickBankQuestion]
+    [
+      activeCustomQuizId,
+      activeSkillId,
+      chooseSpacedRepetitionSkill,
+      customIndex,
+      geminiAvailable,
+      pickBankQuestion,
+      stopSpeaking,
+      topicFocus,
+    ]
   );
 
-  // Initial load: show instant Grade 4 question immediately while checking server Gemini status
+  // Instant initial load + check server Gemini status
   useEffect(() => {
     const first = pickBankQuestion('math', appStateRef.current.difficultyBySubject.math);
     recentQuestionsRef.current = [first.question];
     setCurrentQuestion(first);
-
     checkServerHealth().then((health) => {
       setGeminiAvailable(health.geminiConfigured);
     });
@@ -175,6 +403,7 @@ export default function App() {
 
   const handleSubjectSwitch = (nextSubject: SubjectId) => {
     setActiveSubject(nextSubject);
+    setActiveSkillId(null);
     setTopicFocus('');
     setAdaptiveNotice('');
     setWorkedExampleText('');
@@ -183,6 +412,8 @@ export default function App() {
     loadQuestion({
       subject: nextSubject,
       difficulty: diff,
+      skillId: null,
+      focusTopic: '',
       customIdx: nextSubject === 'custom' ? 0 : undefined,
       incrementCounter: false,
     });
@@ -234,6 +465,7 @@ export default function App() {
     setNudgeMessage('');
     setAdaptiveNotice('');
     setWorkedExampleText('');
+    setExplainResult(null);
 
     const subj = activeSubject;
     const currDiff = prev.difficultyBySubject[subj] ?? 1;
@@ -261,7 +493,7 @@ export default function App() {
     if (nextConsecWrong >= 2) {
       nextDiff = Math.max(1, currDiff - 1) as DifficultyLevel;
       setAdaptiveNotice(
-        'Next question will be simplified. Review this worked example before moving on.'
+        'Next question will be simplified. Review the worked example below.'
       );
       setWorkedExampleText(currentQuestion.workedExample);
       nextConsecWrong = 0;
@@ -270,6 +502,13 @@ export default function App() {
     if (nextStreakToGame >= 5) {
       nextStreakToGame = 0;
       unlockedArcade = true;
+    }
+
+    // Show optional Explain-Back bonus prompt on every 3rd total correct answer
+    if (correct && !unlockedArcade && (prev.totalCorrect + 1) % 3 === 0) {
+      setShowExplainBox(true);
+    } else {
+      setShowExplainBox(false);
     }
 
     if (unlockedArcade) {
@@ -282,16 +521,52 @@ export default function App() {
       playSound('wrong', prev.soundEnabled);
     }
 
-    const xpEarned = correct ? 10 * currDiff : 2;
-    const topicName = currentQuestion.topic || 'General';
-    const prevTopic = prev.topicStats[topicName] ?? {
-      subject: subj,
+    const today = getTodayIso();
+    const prevDaily = prev.dailyDate === today ? prev.dailyAnswered : 0;
+    const nextDaily = prevDaily + 1;
+    const hitGoalJustNow = prevDaily < prev.dailyGoal && nextDaily >= prev.dailyGoal;
+
+    // Resolve Skill ID for SmartScore tracking
+    const resolvedSkillId =
+      currentQuestion.skillId ||
+      SKILL_TREE.find(
+        (sk) => sk.name.toLowerCase() === currentQuestion.topic.toLowerCase()
+      )?.id ||
+      (subj !== 'custom' ? `${subj}-general` : 'custom-worksheet');
+
+    const prevSkill = prev.skillMastery[resolvedSkillId] ?? {
+      smartScore: 0,
       attempts: 0,
       correct: 0,
       lastPracticed: new Date().toISOString(),
     };
+    const nextSmartScore = calculateNextSmartScore(
+      prevSkill.smartScore,
+      correct,
+      currentQuestion.difficulty,
+      correct ? nextConsecCorrect : 0
+    );
 
-    setAppState((s) => ({
+    // Record missed question for spaced repetition & printable revision sheet
+    let newMissedEntry: MissedQuestion | null = null;
+    if (!correct) {
+      newMissedEntry = {
+        id: `miss-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        questionId: currentQuestion.id,
+        subject: currentQuestion.subject,
+        topic: currentQuestion.topic,
+        question: currentQuestion.question,
+        correctAnswer: currentQuestion.options[currentQuestion.correctIndex] || '',
+        workedExample: currentQuestion.workedExample || '',
+        createdAt: new Date().toISOString(),
+      };
+      if (user) {
+        saveMissedQuestionCloud(user.uid, newMissedEntry).catch(() => {});
+      }
+    }
+
+    const xpEarned = correct ? 10 * currDiff : 2;
+    updateState((s) => ({
       ...s,
       xp: s.xp + xpEarned,
       totalAnswered: s.totalAnswered + 1,
@@ -299,46 +574,101 @@ export default function App() {
       streakToGame: nextStreakToGame,
       consecutiveCorrect: nextConsecCorrect,
       consecutiveWrong: nextConsecWrong,
+      dailyDate: today,
+      dailyAnswered: nextDaily,
+      dayStreak: hitGoalJustNow ? s.dayStreak + 1 : s.dayStreak,
       difficultyBySubject: {
         ...s.difficultyBySubject,
         [subj]: nextDiff,
       },
-      topicStats: {
-        ...s.topicStats,
-        [topicName]: {
-          subject: subj,
-          attempts: prevTopic.attempts + 1,
-          correct: prevTopic.correct + (correct ? 1 : 0),
+      skillMastery: {
+        ...s.skillMastery,
+        [resolvedSkillId]: {
+          smartScore: nextSmartScore,
+          attempts: prevSkill.attempts + 1,
+          correct: prevSkill.correct + (correct ? 1 : 0),
           lastPracticed: new Date().toISOString(),
         },
       },
+      missedQuestions: newMissedEntry
+        ? [newMissedEntry, ...s.missedQuestions.filter((m) => m.question !== currentQuestion.question)].slice(0, 40)
+        : s.missedQuestions,
     }));
 
     if (unlockedArcade) {
       gameUnlockTimerRef.current = window.setTimeout(() => {
         setShowMiniGame(true);
-      }, 850);
+      }, 900);
     }
-  }, [activeSubject, currentQuestion, loadingQuestion, selectedOption, submitted]);
+  }, [activeSubject, currentQuestion, loadingQuestion, selectedOption, submitted, updateState, user]);
 
   const handleNext = useCallback(() => {
     const nextDiff = appStateRef.current.difficultyBySubject[activeSubject] ?? 1;
     loadQuestion({
       subject: activeSubject,
       difficulty: nextDiff,
-      focusTopic: topicFocus,
       incrementCounter: true,
     });
-  }, [activeSubject, loadQuestion, topicFocus]);
+  }, [activeSubject, loadQuestion]);
 
-  // Laptop-first keyboard controls: 1-4 select, H hint, Enter submit/next, Escape close parent modal
+  const handleSubmitExplanation = async () => {
+    if (!currentQuestion || !explainText.trim() || explainBusy) return;
+    setExplainBusy(true);
+    try {
+      const result = await evaluateExplanation({
+        question: currentQuestion.question,
+        correctAnswer: currentQuestion.options[currentQuestion.correctIndex] || '',
+        studentExplanation: explainText.trim(),
+      });
+      setExplainResult(result);
+      if (result.bonusXp > 0) {
+        updateState((prev) => ({ ...prev, xp: prev.xp + result.bonusXp }));
+      }
+    } catch {
+      setExplainResult({
+        strongReasoning: true,
+        bonusXp: 10,
+        feedback: 'Nice effort explaining your thinking! +10 bonus XP.',
+      });
+      updateState((prev) => ({ ...prev, xp: prev.xp + 10 }));
+    } finally {
+      setExplainBusy(false);
+    }
+  };
+
+  const handleFlagQuestion = () => {
+    if (!currentQuestion || !reportReason.trim()) return;
+    const entry: FlaggedQuestion = {
+      id: `flag-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      questionId: currentQuestion.id,
+      subject: currentQuestion.subject,
+      topic: currentQuestion.topic,
+      question: currentQuestion.question,
+      reason: reportReason.trim().slice(0, 300),
+      createdAt: new Date().toISOString(),
+    };
+    updateState((prev) => ({
+      ...prev,
+      flaggedQuestions: [entry, ...prev.flaggedQuestions].slice(0, 30),
+    }));
+    if (user) {
+      saveFlaggedQuestionCloud(user.uid, entry).catch(() => {});
+    }
+    setReportedIds((prev) => [...prev, currentQuestion.id]);
+    setShowReportForm(false);
+    setReportReason('');
+  };
+
+  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && showParentModal) {
-        setShowParentModal(false);
+      if (e.key === 'Escape') {
+        if (showReportForm) setShowReportForm(false);
+        else if (showSkillTree) setShowSkillTree(false);
+        else if (showParentModal) setShowParentModal(false);
         return;
       }
-      if (showMiniGame || showParentModal) return;
+      if (showMiniGame || showParentModal || showSkillTree) return;
 
       const tag = document.activeElement?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea') return;
@@ -373,28 +703,37 @@ export default function App() {
     handleSubmit,
     showMiniGame,
     showParentModal,
+    showReportForm,
+    showSkillTree,
     submitted,
   ]);
 
   const activeDiff: DifficultyLevel =
     currentQuestion?.difficulty ?? appState.difficultyBySubject[activeSubject] ?? 1;
   const diffMeta = DIFFICULTY_META[activeDiff];
-  const progressPercent =
-    activeSubject === 'custom' && appState.customQuiz
-      ? Math.round(((customIndex + 1) / appState.customQuiz.questions.length) * 100)
-      : Math.round((appState.streakToGame / 5) * 100);
+  const activeCustomQuiz =
+    activeSubject === 'custom'
+      ? appState.customQuizzes.find((q) => q.id === activeCustomQuizId) ??
+        appState.customQuizzes[0] ??
+        null
+      : null;
+
+  const progressPercent = activeCustomQuiz
+    ? Math.round(((customIndex + 1) / activeCustomQuiz.questions.length) * 100)
+    : Math.round((appState.streakToGame / 5) * 100);
+
+  const currentSkillScore =
+    currentQuestion?.skillId ? appState.skillMastery[currentQuestion.skillId]?.smartScore ?? 0 : null;
 
   return (
     <div className="min-h-screen flex flex-col bg-[#f4f6fa]">
       {/* Clean 3-Zone Top Bar */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
         <div className="max-w-[1440px] mx-auto px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Brand Wordmark */}
           <span className="font-display text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
             BrainSpark
           </span>
 
-          {/* Zone 2: Concise Single-Line Subject Links */}
           <nav
             aria-label="Study subjects"
             className="flex items-center gap-6 text-sm font-semibold overflow-x-auto"
@@ -417,7 +756,7 @@ export default function App() {
               );
             })}
 
-            {appState.customQuiz && (
+            {appState.customQuizzes.length > 0 && (
               <button
                 type="button"
                 onClick={() => handleSubjectSwitch('custom')}
@@ -427,12 +766,11 @@ export default function App() {
                     : 'border-transparent text-emerald-700 hover:text-emerald-900'
                 }`}
               >
-                Worksheet Quiz
+                Worksheets ({appState.customQuizzes.length})
               </button>
             )}
           </nav>
 
-          {/* Zone 3: Primary Action */}
           <button
             type="button"
             onClick={() => setShowParentModal(true)}
@@ -444,47 +782,46 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Split-Screen Laptop Workspace */}
+      {/* Main Split-Screen Workspace */}
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-6 lg:px-8 py-6 flex flex-col gap-5">
-        {/* Compact Workspace Study Strip (unboxed metadata) */}
+        {/* Compact Workspace Study Strip */}
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-2 text-sm text-slate-600">
-            <span className="font-semibold text-slate-900">Grade 4 CBSE / ICSE</span>
-            <span aria-hidden="true">·</span>
-            <span>{currentQuestion?.topic ?? 'Ready'}</span>
+          <div className="flex flex-wrap items-center gap-2.5 text-sm text-slate-600">
+            <button
+              type="button"
+              onClick={() => setShowSkillTree(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-white border border-slate-200 hover:border-blue-400 text-xs font-semibold text-slate-800 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Layers className="w-3.5 h-3.5 text-blue-600" />
+              Skills
+            </button>
+            <span className="font-semibold text-slate-900">
+              {currentQuestion?.topic ?? 'Ready'}
+            </span>
             <span aria-hidden="true">·</span>
             <span className={`font-semibold ${diffMeta.textClass}`}>
-              Level {activeDiff} ({diffMeta.label})
+              {diffMeta.label}
             </span>
-            {topicFocus && (
+            {currentSkillScore !== null && (
               <>
                 <span aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTopicFocus('');
-                    loadQuestion({
-                      subject: activeSubject,
-                      difficulty: activeDiff,
-                      focusTopic: '',
-                      incrementCounter: false,
-                    });
-                  }}
-                  className="font-semibold text-blue-700 hover:underline whitespace-nowrap"
-                >
-                  Clear focus: {topicFocus}
-                </button>
+                <span className="font-semibold text-slate-700 tabular-nums">
+                  SmartScore {currentSkillScore}
+                </span>
               </>
             )}
           </div>
 
           <div className="flex items-center gap-5 text-sm tabular-nums">
-            <span className="font-semibold text-slate-900">{appState.xp} XP</span>
             <span className="text-slate-600">
-              Streak: <strong className="text-slate-900">{appState.consecutiveCorrect}</strong>
+              Daily:{' '}
+              <strong className="text-slate-900">
+                {appState.dailyAnswered}/{appState.dailyGoal}
+              </strong>
             </span>
+            <span className="font-semibold text-slate-900">{appState.xp} XP</span>
             <div
-              className="flex items-center gap-1.5"
+              className="flex items-center gap-1"
               title="Every 5 correct answers unlocks a 60-second arcade game"
             >
               {[0, 1, 2, 3, 4].map((dot) => (
@@ -498,16 +835,13 @@ export default function App() {
                 />
               ))}
               <span className="text-xs font-semibold text-slate-600 ml-1">
-                {appState.streakToGame}/5 game
+                {appState.streakToGame}/5
               </span>
             </div>
             <button
               type="button"
-              onClick={() =>
-                setAppState((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }))
-              }
+              onClick={() => updateState((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }))}
               aria-label={appState.soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
-              title={appState.soundEnabled ? 'Sound on' : 'Sound muted'}
               className="p-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 transition-colors"
             >
               {appState.soundEnabled ? (
@@ -521,25 +855,46 @@ export default function App() {
 
         {/* 2-Column Split Workspace */}
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-          {/* LEFT PANEL: Question Card + Hint Coach */}
+          {/* LEFT PANEL */}
           <section className="lg:col-span-7 flex flex-col gap-4">
             <div className="bg-white rounded-2xl border border-slate-200 p-7 lg:p-8 flex-1 flex flex-col justify-between">
               <div>
-                {/* Progress Bar */}
+                {/* Progress Bar + Read Aloud / Report Controls */}
                 <div className="mb-6">
-                  <div className="flex items-center justify-between text-xs font-medium text-slate-500 mb-2 tabular-nums">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-500 mb-2 tabular-nums">
                     <span>
-                      {activeSubject === 'custom' && appState.customQuiz
-                        ? `${appState.customQuiz.title} — Question ${customIndex + 1} of ${
-                            appState.customQuiz.questions.length
+                      {activeCustomQuiz
+                        ? `${activeCustomQuiz.title} · Question ${customIndex + 1} of ${
+                            activeCustomQuiz.questions.length
                           }`
-                        : `Question ${questionCount} · Progress to 60s arcade break`}
+                        : `Question ${questionCount} · ${appState.streakToGame}/5 correct to arcade break`}
                     </span>
-                    <span>
-                      {activeSubject === 'custom' && appState.customQuiz
-                        ? `${progressPercent}%`
-                        : `${appState.streakToGame} / 5 correct`}
-                    </span>
+
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={handleReadAloud}
+                        disabled={!currentQuestion}
+                        className="inline-flex items-center gap-1 font-semibold text-slate-600 hover:text-blue-700 disabled:opacity-40 whitespace-nowrap"
+                      >
+                        <Volume2 className="w-3.5 h-3.5" />
+                        {isSpeaking ? 'Stop reading' : 'Read aloud'}
+                      </button>
+
+                      {currentQuestion && !reportedIds.includes(currentQuestion.id) && (
+                        <button
+                          type="button"
+                          onClick={() => setShowReportForm((v) => !v)}
+                          className="inline-flex items-center gap-1 font-semibold text-slate-500 hover:text-amber-700 whitespace-nowrap"
+                        >
+                          <Flag className="w-3.5 h-3.5" />
+                          Report
+                        </button>
+                      )}
+                      {currentQuestion && reportedIds.includes(currentQuestion.id) && (
+                        <span className="text-amber-700 font-semibold">Reported</span>
+                      )}
+                    </div>
                   </div>
                   <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
                     <div
@@ -549,14 +904,39 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Adaptive Level Up / Simplify Notice */}
+                {/* Inline Question Report Popover */}
+                {showReportForm && currentQuestion && (
+                  <div className="mb-4 p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center gap-2 animate-settle">
+                    <input
+                      type="text"
+                      value={reportReason}
+                      onChange={(e) => setReportReason(e.target.value)}
+                      placeholder="What seems confusing or wrong?"
+                      className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-xs focus:border-amber-600 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleFlagQuestion}
+                      className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
+                    >
+                      Send to Parent
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowReportForm(false)}
+                      className="px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+
                 {adaptiveNotice && (
                   <div className="mb-4 px-4 py-3 rounded-xl bg-blue-50 border border-blue-200 text-sm font-semibold text-blue-900 animate-settle">
                     {adaptiveNotice}
                   </div>
                 )}
 
-                {/* Worked Example after 2 consecutive wrong answers */}
                 {workedExampleText && (
                   <div className="mb-5 p-4 rounded-xl bg-amber-50 border border-amber-200 animate-settle">
                     <p className="text-xs font-bold text-amber-800 mb-1.5">
@@ -568,12 +948,10 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Quiet notice if live generation fell back to bank */}
                 {questionNotice && (
-                  <p className="mb-4 text-xs text-slate-500">{questionNotice}</p>
+                  <p className="mb-4 text-xs font-medium text-blue-700">{questionNotice}</p>
                 )}
 
-                {/* Question Body */}
                 {loadingQuestion ? (
                   <div className="py-20 text-center">
                     <div className="w-8 h-8 border-2 border-slate-200 border-t-blue-600 rounded-full animate-spin mx-auto mb-3" />
@@ -590,11 +968,14 @@ export default function App() {
                         </div>
                       )}
 
+                      {currentQuestion.visual && (
+                        <QuestionVisual visual={currentQuestion.visual} />
+                      )}
+
                       <h1 className="font-display text-2xl sm:text-[26px] font-bold text-slate-900 leading-snug mb-6 max-w-[54ch] text-balance">
                         {currentQuestion.question}
                       </h1>
 
-                      {/* Multiple-Choice Options */}
                       <div className="grid grid-cols-1 gap-3 mb-6">
                         {currentQuestion.options.map((opt, idx) => {
                           const isSelected = selectedOption === idx;
@@ -655,7 +1036,6 @@ export default function App() {
                   )
                 )}
 
-                {/* Hint Coach Output */}
                 {hintText && (
                   <div className="mb-4 p-4 rounded-xl bg-sky-50 border border-sky-200 flex items-start gap-3 animate-settle">
                     <Lightbulb className="w-5 h-5 text-sky-700 shrink-0 mt-0.5" />
@@ -670,7 +1050,6 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Selection nudge */}
                 {nudgeMessage && (
                   <p
                     role="status"
@@ -680,7 +1059,6 @@ export default function App() {
                   </p>
                 )}
 
-                {/* Answer Feedback */}
                 {submitted && currentQuestion && (
                   <div
                     role="status"
@@ -707,6 +1085,42 @@ export default function App() {
                     <p className="text-sm leading-relaxed opacity-90">
                       {currentQuestion.explanation}
                     </p>
+                  </div>
+                )}
+
+                {/* Explain-Back Bonus Mode */}
+                {submitted && isCorrect && showExplainBox && (
+                  <div className="mb-4 p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 animate-settle">
+                    <p className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                      <MessageSquarePlus className="w-4 h-4 text-blue-600" />
+                      Bonus XP · Explain why you chose that answer (optional)
+                    </p>
+                    {!explainResult ? (
+                      <div className="flex flex-wrap gap-2">
+                        <input
+                          type="text"
+                          value={explainText}
+                          onChange={(e) => setExplainText(e.target.value)}
+                          placeholder="e.g., I multiplied 24 by 10 and then added 24 by 5..."
+                          className="flex-1 min-w-[220px] px-3 py-2 rounded-lg bg-white border border-slate-300 text-xs focus:border-blue-600 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={explainBusy || !explainText.trim()}
+                          onClick={handleSubmitExplanation}
+                          className="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-45 text-white text-xs font-semibold whitespace-nowrap"
+                        >
+                          {explainBusy ? 'Checking...' : 'Earn Bonus XP'}
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-xs font-medium text-emerald-800">
+                        {explainResult.feedback}{' '}
+                        {explainResult.bonusXp > 0 && (
+                          <strong>(+{explainResult.bonusXp} bonus XP)</strong>
+                        )}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -760,7 +1174,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* Quiet Keyboard Legend */}
             <div className="flex flex-wrap items-center justify-center gap-5 text-xs text-slate-500">
               <span>
                 <kbd className="keycap px-1.5 py-0.5 bg-white border border-slate-300 rounded text-slate-700">
@@ -787,12 +1200,42 @@ export default function App() {
             </div>
           </section>
 
-          {/* RIGHT PANEL: Digital Scratchpad */}
+          {/* RIGHT PANEL: Digital Scratchpad with Mathpix-style Check */}
           <section className="lg:col-span-5 flex flex-col">
-            <ScratchpadCanvas questionLabel={`Q${questionCount}`} />
+            <ScratchpadCanvas
+              questionLabel={`Q${questionCount}`}
+              currentQuestion={currentQuestion}
+              submitted={submitted}
+              geminiAvailable={geminiAvailable}
+            />
           </section>
         </div>
       </main>
+
+      {/* Skill Tree Modal */}
+      {showSkillTree && (
+        <SkillTreeModal
+          activeSubject={activeSubject === 'custom' ? 'math' : activeSubject}
+          activeSkillId={activeSkillId}
+          skillMastery={appState.skillMastery}
+          onSelectSkill={(subj, skillId, topicName) => {
+            setActiveSubject(subj);
+            setActiveSkillId(skillId);
+            setTopicFocus(topicName);
+            setAdaptiveNotice('');
+            setWorkedExampleText('');
+            setQuestionCount(1);
+            loadQuestion({
+              subject: subj,
+              difficulty: appStateRef.current.difficultyBySubject[subj] ?? 1,
+              skillId,
+              focusTopic: topicName,
+              incrementCounter: false,
+            });
+          }}
+          onClose={() => setShowSkillTree(false)}
+        />
+      )}
 
       {/* 60-Second Reward Mini-Game */}
       {showMiniGame && (
@@ -801,7 +1244,7 @@ export default function App() {
           soundEnabled={appState.soundEnabled}
           onComplete={(gameId, earnedScore) => {
             setShowMiniGame(false);
-            setAppState((prev) => ({
+            updateState((prev) => ({
               ...prev,
               xp: prev.xp + Math.round(earnedScore / 2),
               highScores: {
@@ -824,10 +1267,52 @@ export default function App() {
         <ParentModeModal
           state={appState}
           geminiAvailable={geminiAvailable}
+          user={user}
+          syncBusy={syncBusy}
+          syncMessage={syncMessage}
+          onGoogleSignIn={async () => {
+            setSyncBusy(true);
+            setSyncMessage('');
+            try {
+              await signInWithGoogle();
+            } catch (err) {
+              setSyncMessage(
+                err instanceof Error ? err.message : 'Google Sign-In was cancelled.'
+              );
+              setSyncBusy(false);
+            }
+          }}
+          onGoogleSignOut={async () => {
+            await signOutAccount();
+            setSyncMessage('Signed out. Local progress remains on this device.');
+          }}
           onClose={() => setShowParentModal(false)}
-          onUpdateState={setAppState}
-          onStartCustomQuiz={() => {
+          onUpdateState={updateState}
+          onSaveQuiz={(quiz) => {
+            updateState((prev) => ({
+              ...prev,
+              customQuizzes: [quiz, ...prev.customQuizzes].slice(0, 20),
+            }));
+            if (user) {
+              saveWorksheetQuizCloud(user.uid, quiz).catch(() => {});
+            }
+          }}
+          onDeleteQuiz={(quizId) => {
+            updateState((prev) => ({
+              ...prev,
+              customQuizzes: prev.customQuizzes.filter((q) => q.id !== quizId),
+            }));
+            if (user) {
+              deleteWorksheetQuizCloud(user.uid, quizId).catch(() => {});
+            }
+            if (activeCustomQuizId === quizId) {
+              setActiveCustomQuizId(null);
+            }
+          }}
+          onStartCustomQuiz={(quiz) => {
             setActiveSubject('custom');
+            setActiveSkillId(null);
+            setActiveCustomQuizId(quiz.id);
             setTopicFocus('');
             setAdaptiveNotice('');
             setWorkedExampleText('');
@@ -835,22 +1320,49 @@ export default function App() {
             loadQuestion({
               subject: 'custom',
               difficulty: 1,
+              customQuiz: quiz,
               customIdx: 0,
               incrementCounter: false,
             });
           }}
-          onPracticeTopic={(subject, topic) => {
-            setActiveSubject(subject);
-            setTopicFocus(topic);
+          onPracticeSkill={(subj, skillId, topicName) => {
+            setActiveSubject(subj);
+            setActiveSkillId(skillId);
+            setTopicFocus(topicName);
             setAdaptiveNotice('');
             setWorkedExampleText('');
             setQuestionCount(1);
             loadQuestion({
-              subject,
-              difficulty: appStateRef.current.difficultyBySubject[subject] ?? 1,
-              focusTopic: topic,
+              subject: subj,
+              difficulty: appStateRef.current.difficultyBySubject[subj] ?? 1,
+              skillId,
+              focusTopic: topicName,
               incrementCounter: false,
             });
+          }}
+          onClearFlagged={(entryId) => {
+            updateState((prev) => ({
+              ...prev,
+              flaggedQuestions: prev.flaggedQuestions.filter((f) => f.id !== entryId),
+            }));
+            if (user) {
+              deleteFlaggedQuestionCloud(user.uid, entryId).catch(() => {});
+            }
+          }}
+          onClearMissed={(entryId) => {
+            updateState((prev) => ({
+              ...prev,
+              missedQuestions: prev.missedQuestions.filter((m) => m.id !== entryId),
+            }));
+            if (user) {
+              deleteMissedQuestionCloud(user.uid, entryId).catch(() => {});
+            }
+          }}
+          onPinUpdated={(pin) => {
+            setAppState((prev) => ({ ...prev, parentPin: pin }));
+            if (user) {
+              saveParentPinCloud(user.uid, pin).catch(() => {});
+            }
           }}
         />
       )}

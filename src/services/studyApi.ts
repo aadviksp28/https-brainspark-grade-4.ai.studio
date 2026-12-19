@@ -1,4 +1,11 @@
-import type { CoreSubjectId, CustomQuiz, DifficultyLevel, QuizQuestion } from '../types';
+import type {
+  CoreSubjectId,
+  CustomQuiz,
+  DifficultyLevel,
+  ExplainResult,
+  QuizQuestion,
+  WorkCheckResult,
+} from '../types';
 
 export async function checkServerHealth(): Promise<{ ok: boolean; geminiConfigured: boolean }> {
   try {
@@ -13,6 +20,7 @@ export async function checkServerHealth(): Promise<{ ok: boolean; geminiConfigur
 export async function requestAdaptiveQuestion(params: {
   subject: CoreSubjectId;
   difficulty: DifficultyLevel;
+  skillId?: string;
   topicFocus?: string;
   recentQuestions: string[];
 }): Promise<QuizQuestion> {
@@ -42,6 +50,40 @@ export async function requestHintFromCoach(params: {
     throw new Error(data?.error || 'Hint Coach is unavailable right now.');
   }
   return String(data.hint || '').trim();
+}
+
+export async function checkScratchpadWork(params: {
+  imageBase64: string;
+  question: QuizQuestion;
+  submitted: boolean;
+}): Promise<WorkCheckResult> {
+  const res = await fetch('/api/gemini/check-work', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.error || 'Could not check your rough work right now.');
+  }
+  return data as WorkCheckResult;
+}
+
+export async function evaluateExplanation(params: {
+  question: string;
+  correctAnswer: string;
+  studentExplanation: string;
+}): Promise<ExplainResult> {
+  const res = await fetch('/api/gemini/explain', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.error || 'Could not review your explanation.');
+  }
+  return data as ExplainResult;
 }
 
 export async function scanWorksheetToQuiz(params: {

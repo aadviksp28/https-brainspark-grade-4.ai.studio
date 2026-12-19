@@ -1,6 +1,14 @@
 import type { AppState } from '../types';
 
-const STORAGE_KEY = 'brainspark_grade4_state_v2';
+const STORAGE_KEY = 'brainspark_grade4_state_v3';
+
+export function getTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 export const DEFAULT_STATE: AppState = {
   xp: 0,
@@ -9,14 +17,20 @@ export const DEFAULT_STATE: AppState = {
   streakToGame: 0,
   consecutiveCorrect: 0,
   consecutiveWrong: 0,
+  dailyGoal: 15,
+  dailyAnswered: 0,
+  dailyDate: getTodayIso(),
+  dayStreak: 0,
   difficultyBySubject: {
     math: 1,
     english: 1,
     evs: 1,
     custom: 1,
   },
-  topicStats: {},
-  customQuiz: null,
+  skillMastery: {},
+  customQuizzes: [],
+  missedQuestions: [],
+  flaggedQuestions: [],
   parentPin: '1234',
   soundEnabled: true,
   highScores: {
@@ -30,9 +44,14 @@ export function loadAppState(): AppState {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return structuredClone(DEFAULT_STATE);
     const parsed = JSON.parse(raw) as Partial<AppState>;
+    const today = getTodayIso();
+    const isSameDay = parsed.dailyDate === today;
+
     return {
       ...structuredClone(DEFAULT_STATE),
       ...parsed,
+      dailyDate: today,
+      dailyAnswered: isSameDay ? Number(parsed.dailyAnswered) || 0 : 0,
       difficultyBySubject: {
         ...DEFAULT_STATE.difficultyBySubject,
         ...(parsed.difficultyBySubject ?? {}),
@@ -41,6 +60,10 @@ export function loadAppState(): AppState {
         ...DEFAULT_STATE.highScores,
         ...(parsed.highScores ?? {}),
       },
+      skillMastery: parsed.skillMastery ?? {},
+      customQuizzes: Array.isArray(parsed.customQuizzes) ? parsed.customQuizzes : [],
+      missedQuestions: Array.isArray(parsed.missedQuestions) ? parsed.missedQuestions : [],
+      flaggedQuestions: Array.isArray(parsed.flaggedQuestions) ? parsed.flaggedQuestions : [],
     };
   } catch {
     return structuredClone(DEFAULT_STATE);
@@ -51,6 +74,24 @@ export function saveAppState(state: AppState): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch {
-    // Ignore storage quota errors cleanly
+    // Ignore storage quota errors
   }
+}
+
+// Compute SmartScore update (IXL-style: grows faster on streaks, gentle dip on mistakes)
+export function calculateNextSmartScore(
+  currentScore: number,
+  isCorrect: boolean,
+  difficulty: 1 | 2 | 3,
+  streak: number
+): number {
+  if (isCorrect) {
+    const base = difficulty === 3 ? 16 : difficulty === 2 ? 14 : 11;
+    const streakBonus = Math.min(8, streak * 2);
+    const taper = currentScore >= 85 ? 0.55 : currentScore >= 65 ? 0.8 : 1;
+    const gain = Math.max(4, Math.round((base + streakBonus) * taper));
+    return Math.min(100, currentScore + gain);
+  }
+  const dip = currentScore >= 80 ? 6 : 4;
+  return Math.max(0, currentScore - dip);
 }
