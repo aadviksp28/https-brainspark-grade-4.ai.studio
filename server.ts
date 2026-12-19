@@ -528,7 +528,7 @@ app.post('/api/gemini/bot-chat', geminiRateLimit, async (req, res) => {
     return;
   }
 
-  const allowedModes = ['clue', 'first_step', 'walkthrough', 'followup'];
+  const allowedModes = ['clue', 'strategy', 'first_step', 'walkthrough', 'followup'];
   const mode = allowedModes.includes(req.body?.mode) ? req.body.mode : 'clue';
   const submitted = Boolean(req.body?.submitted);
   const selectedIdx =
@@ -571,7 +571,10 @@ app.post('/api/gemini/bot-chat', geminiRateLimit, async (req, res) => {
   let modeInstruction = '';
   if (mode === 'clue') {
     modeInstruction =
-      'Give ONE playful, gentle micro-clue (1-2 short sentences) that points to the right idea. Return steps: [].';
+      'Rung 1 (Visual Nudge): Give ONE tiny, playful sentence pointing the child’s eyes to the right clue or diagram. Do NOT show numbers or formulas. Return steps: [].';
+  } else if (mode === 'strategy') {
+    modeInstruction =
+      'Rung 2 (Strategy Clue): Name the rule or suggest what to sketch on the scratchpad in 1-2 short sentences without doing the calculation. Return steps: [].';
   } else if (mode === 'first_step') {
     modeInstruction =
       'Give ONLY the first concrete action the student can try on their scratchpad right now (1-2 short sentences). Return steps: [].';

@@ -4,6 +4,7 @@ import {
   Bot,
   ChevronRight,
   Compass,
+  Eye,
   ListChecks,
   Send,
   Sparkles,
@@ -76,7 +77,9 @@ interface SparkyHintCoachProps {
   loading: boolean;
   submitted: boolean;
   selectedOptionIndex: number | null;
+  maxRungUsed: 0 | 1 | 2 | 3 | 4;
   hasUsedClue: boolean;
+  hasUsedStrategy: boolean;
   hasUsedFirstStep: boolean;
   isSpeaking: boolean;
   onRequestMode: (mode: SparkyChatMode, userMessage?: string) => void;
@@ -93,7 +96,9 @@ export default function SparkyHintCoach({
   loading,
   submitted,
   selectedOptionIndex,
+  maxRungUsed,
   hasUsedClue,
+  hasUsedStrategy,
   hasUsedFirstStep,
   isSpeaking,
   onRequestMode,
@@ -187,49 +192,73 @@ export default function SparkyHintCoach({
         </div>
       </div>
 
-      {/* 3-Step Progressive Controls */}
-      <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 grid grid-cols-3 gap-2 shrink-0">
-        <button
-          type="button"
-          disabled={loading}
-          onClick={() => onRequestMode('clue')}
-          className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap disabled:opacity-45 ${
-            hasUsedClue
-              ? 'bg-sky-50 border-sky-300 text-sky-900'
-              : 'bg-white border-slate-200 hover:border-sky-300 text-slate-700'
-          }`}
-        >
-          <Sparkles className="w-3.5 h-3.5 text-sky-600 shrink-0" />
-          1. Clue
-        </button>
+      {/* 4-Rung Progressive Hint Ladder */}
+      <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 space-y-2 shrink-0">
+        <div className="grid grid-cols-4 gap-1.5">
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => onRequestMode('clue')}
+            className={`inline-flex items-center justify-center gap-1 px-1.5 py-2 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap disabled:opacity-45 ${
+              hasUsedClue
+                ? 'bg-sky-50 border-sky-300 text-sky-900'
+                : 'bg-white border-slate-200 hover:border-sky-300 text-slate-700'
+            }`}
+          >
+            <Eye className="w-3 h-3 text-sky-600 shrink-0" />
+            1. Nudge
+          </button>
 
-        <button
-          type="button"
-          disabled={loading}
-          onClick={() => onRequestMode('first_step')}
-          className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap disabled:opacity-45 ${
-            hasUsedFirstStep
-              ? 'bg-blue-50 border-blue-300 text-blue-900'
-              : 'bg-white border-slate-200 hover:border-blue-300 text-slate-700'
-          }`}
-        >
-          <Compass className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-          2. First Step
-        </button>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => onRequestMode('strategy')}
+            className={`inline-flex items-center justify-center gap-1 px-1.5 py-2 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap disabled:opacity-45 ${
+              hasUsedStrategy
+                ? 'bg-indigo-50 border-indigo-300 text-indigo-900'
+                : 'bg-white border-slate-200 hover:border-indigo-300 text-slate-700'
+            }`}
+          >
+            <Sparkles className="w-3 h-3 text-indigo-600 shrink-0" />
+            2. Clue
+          </button>
 
-        <button
-          type="button"
-          disabled={loading}
-          onClick={() => onRequestMode('walkthrough')}
-          className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap disabled:opacity-45 ${
-            walkthroughSteps.length > 0
-              ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-              : 'bg-white border-slate-200 hover:border-emerald-300 text-slate-700'
-          }`}
-        >
-          <ListChecks className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-          3. Explain It
-        </button>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => onRequestMode('first_step')}
+            className={`inline-flex items-center justify-center gap-1 px-1.5 py-2 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap disabled:opacity-45 ${
+              hasUsedFirstStep
+                ? 'bg-blue-50 border-blue-300 text-blue-900'
+                : 'bg-white border-slate-200 hover:border-blue-300 text-slate-700'
+            }`}
+          >
+            <Compass className="w-3 h-3 text-blue-600 shrink-0" />
+            3. Step 1
+          </button>
+
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => onRequestMode('walkthrough')}
+            className={`inline-flex items-center justify-center gap-1 px-1.5 py-2 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap disabled:opacity-45 ${
+              walkthroughSteps.length > 0
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                : 'bg-white border-slate-200 hover:border-emerald-300 text-slate-700'
+            }`}
+          >
+            <ListChecks className="w-3 h-3 text-emerald-600 shrink-0" />
+            4. Explain
+          </button>
+        </div>
+
+        <p className="text-[11px] text-slate-500 flex items-center justify-between gap-2">
+          <span>
+            {maxRungUsed === 0
+              ? 'No hints used yet — solving solo counts toward Independent Mastery!'
+              : `Hint rung ${maxRungUsed}/4 used — still earns XP! Try the next one solo.`}
+          </span>
+        </p>
       </div>
 
       {/* Scrollable Chat & Step-by-Step Walkthrough */}

@@ -19,8 +19,11 @@ import {
   X,
 } from 'lucide-react';
 import type { AppState, CoreSubjectId, CustomQuiz } from '../types';
+import { FRACTIONS_PATHWAY_NODES } from '../data/fractionsPathway';
 import { SKILL_TREE } from '../data/questionBank';
 import { scanWorksheetToQuiz } from '../services/studyApi';
+import { getRetentionLabel } from '../utils/learning';
+import { getTodayIso } from '../utils/storage';
 
 interface CompressedImage {
   name: string;
@@ -347,6 +350,94 @@ export default function ParentModeModal({
                       <p className="text-2xl font-bold text-slate-900 tabular-nums mt-0.5">
                         {state.dayStreak}d
                       </p>
+                    </div>
+                  </div>
+
+                  {/* Independent Mastery & Retention Report (Fractions Pathway) */}
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900">
+                          Independent Mastery &amp; Retention (Fractions Pathway)
+                        </h3>
+                        <p className="text-xs text-slate-500">
+                          Tracks solo unassisted wins separately from Sparky hint-assisted attempts.
+                        </p>
+                      </div>
+                      {state.diagnostic?.status === 'done' && (
+                        <span className="text-xs font-semibold text-blue-700">
+                          {state.diagnostic.summary}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 text-slate-500">
+                            <th className="py-2 pr-3 font-semibold">Pathway Step</th>
+                            <th className="py-2 px-3 font-semibold">Solo Mastery</th>
+                            <th className="py-2 px-3 font-semibold">Hint-Assisted</th>
+                            <th className="py-2 px-3 font-semibold">Retention</th>
+                            <th className="py-2 pl-3 font-semibold text-right">Access</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200/70">
+                          {FRACTIONS_PATHWAY_NODES.map((node) => {
+                            const stats = state.skillMastery[node.id];
+                            const indAtt = stats?.independentAttempts ?? 0;
+                            const indCor = stats?.independentCorrect ?? 0;
+                            const assisted = stats?.assistedAttempts ?? 0;
+                            const retention = getRetentionLabel(stats, getTodayIso());
+                            const overridden = (state.parentUnlockedNodes ?? []).includes(node.id);
+                            const retTone =
+                              retention.tone === 'due'
+                                ? 'text-amber-800 font-bold'
+                                : retention.tone === 'retained'
+                                  ? 'text-emerald-700 font-bold'
+                                  : retention.tone === 'reteach'
+                                    ? 'text-rose-700 font-bold'
+                                    : retention.tone === 'scheduled'
+                                      ? 'text-blue-700 font-semibold'
+                                      : 'text-slate-500';
+                            return (
+                              <tr key={node.id}>
+                                <td className="py-2.5 pr-3 font-semibold text-slate-900">
+                                  {node.code}. {node.title}
+                                </td>
+                                <td className="py-2.5 px-3 tabular-nums text-slate-700">
+                                  {indAtt === 0 ? '—' : `${indCor}/${indAtt} solo (${Math.round((indCor / indAtt) * 100)}%)`}
+                                </td>
+                                <td className="py-2.5 px-3 tabular-nums text-slate-600">
+                                  {assisted} {assisted === 1 ? 'try' : 'tries'}
+                                </td>
+                                <td className={`py-2.5 px-3 ${retTone}`}>{retention.label}</td>
+                                <td className="py-2.5 pl-3 text-right">
+                                  {node.prerequisites.length === 0 ? (
+                                    <span className="text-slate-400">Open</span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onUpdateState((prev) => {
+                                          const list = prev.parentUnlockedNodes ?? [];
+                                          const next = list.includes(node.id)
+                                            ? list.filter((id) => id !== node.id)
+                                            : [...list, node.id];
+                                          return { ...prev, parentUnlockedNodes: next };
+                                        })
+                                      }
+                                      className="text-blue-700 hover:text-blue-900 font-semibold underline underline-offset-2"
+                                    >
+                                      {overridden ? 'Lock rule' : 'Unlock early'}
+                                    </button>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
                     </div>
                   </div>
 
@@ -809,6 +900,59 @@ export default function ParentModeModal({
                       Save PIN
                     </button>
                   </form>
+
+                  {/* Optional International Enrichment Toggle */}
+                  <div className="md:col-span-2 pt-5 border-t border-slate-200 space-y-3">
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900">
+                        Optional International Enrichment
+                      </h3>
+                      <p className="text-sm text-slate-600 mt-0.5">
+                        CBSE/ICSE Grade 4 stays the core curriculum. Toggle optional Singapore CPA math models, Common Core reasoning prompts, and NGSS-style science investigations per subject.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      {(
+                        [
+                          { id: 'math', label: 'Math & Logic', desc: 'Singapore CPA & reasoning' },
+                          { id: 'english', label: 'English', desc: 'Evidence & explanation prompts' },
+                          { id: 'evs', label: 'Science & EVS', desc: 'Investigation questions' },
+                        ] as Array<{ id: CoreSubjectId; label: string; desc: string }>
+                      ).map((item) => {
+                        const enabled = state.enrichmentEnabled?.[item.id] ?? true;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() =>
+                              onUpdateState((prev) => ({
+                                ...prev,
+                                enrichmentEnabled: {
+                                  math: prev.enrichmentEnabled?.math ?? true,
+                                  english: prev.enrichmentEnabled?.english ?? true,
+                                  evs: prev.enrichmentEnabled?.evs ?? true,
+                                  [item.id]: !enabled,
+                                },
+                              }))
+                            }
+                            className={`text-left p-3.5 rounded-xl border transition-colors ${
+                              enabled
+                                ? 'bg-violet-50 border-violet-300 text-violet-950'
+                                : 'bg-slate-50 border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-sm font-bold">{item.label}</span>
+                              <span className="text-xs font-bold">
+                                {enabled ? 'On' : 'Off'}
+                              </span>
+                            </div>
+                            <p className="text-xs opacity-80 mt-0.5">{item.desc}</p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
               )}
             </div>

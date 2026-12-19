@@ -20,17 +20,21 @@ export async function checkServerHealth(): Promise<{ ok: boolean; geminiConfigur
   }
 }
 
-export async function requestAdaptiveQuestion(params: {
-  subject: CoreSubjectId;
-  difficulty: DifficultyLevel;
-  skillId?: string;
-  topicFocus?: string;
-  recentQuestions: string[];
-}): Promise<QuizQuestion> {
+export async function requestAdaptiveQuestion(
+  params: {
+    subject: CoreSubjectId;
+    difficulty: DifficultyLevel;
+    skillId?: string;
+    topicFocus?: string;
+    recentQuestions: string[];
+  },
+  signal?: AbortSignal
+): Promise<QuizQuestion> {
   const res = await fetch('/api/gemini/question', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
+    signal,
   });
   const data = await res.json();
   if (!res.ok) {

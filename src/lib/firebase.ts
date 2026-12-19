@@ -13,7 +13,7 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
-  getFirestore,
+  initializeFirestore,
   limit,
   orderBy,
   query,
@@ -26,7 +26,19 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import type { AppState, CustomQuiz, FlaggedQuestion, MissedQuestion } from '../types';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = initializeFirestore(
+  app,
+  {
+    ...(typeof window !== 'undefined'
+      ? {
+          experimentalForceLongPolling: true,
+          experimentalLongPollingOptions: { timeoutSeconds: 8 },
+        }
+      : {}),
+    ignoreUndefinedProperties: true,
+  },
+  firebaseConfig.firestoreDatabaseId
+);
 export const auth = getAuth(app);
 
 export enum OperationType {
@@ -81,15 +93,47 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-// Required startup connectivity probe
+// Required startup connectivity probe (deduplicated across StrictMode remounts).
+// Probes the exact configured database over HTTPS REST with a short timeout so
+// unauthenticated boots never hang on a persistent WebChannel watch stream.
+let connectionProbePromise: Promise<void> | null = null;
+
 export async function testConnection(): Promise<void> {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+  if (connectionProbePromise) return connectionProbePromise;
+  connectionProbePromise = (async () => {
+    const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId);
+    const projectId = encodeURIComponent(firebaseConfig.projectId);
+    const apiKey = encodeURIComponent(firebaseConfig.apiKey);
+    const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${dbId}/documents/test/connection?key=${apiKey}`;
+
+    if (typeof fetch !== 'function') {
+      try {
+        await getDocFromServer(doc(db, 'test', 'connection'));
+      } catch {
+        // Expected permission-denied or transient offline state.
+      }
+      return;
     }
-  }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        signal: controller.signal,
+        cache: 'no-store',
+      });
+      // 200 or 403 (default-deny rules) both prove the database is live and reachable.
+      if (res.status === 404 || res.status === 400) {
+        console.error('Please check your Firebase configuration.');
+      }
+    } catch {
+      // Transient offline state or restricted preview network; localStorage remains active.
+    } finally {
+      clearTimeout(timer);
+    }
+  })();
+  return connectionProbePromise;
 }
 
 export async function signInWithGoogle(): Promise<User> {
@@ -104,18 +148,38 @@ export async function signOutAccount(): Promise<void> {
 }
 
 function buildProgressPayload(userId: string, state: AppState, displayName?: string) {
-  const trimmedSkillMap: Record<
-    string,
-    { smartScore: number; attempts: number; correct: number; lastPracticed: string }
-  > = {};
+  const trimmedSkillMap: Record<string, Record<string, unknown>> = {};
   const entries = Object.entries(state.skillMastery).slice(0, 40);
   for (const [k, v] of entries) {
-    trimmedSkillMap[k] = {
+    const item: Record<string, unknown> = {
       smartScore: Math.min(100, Math.max(0, Math.round(v.smartScore))),
       attempts: Math.max(0, Math.round(v.attempts)),
       correct: Math.max(0, Math.round(v.correct)),
       lastPracticed: String(v.lastPracticed || new Date().toISOString()).slice(0, 40),
     };
+    if (typeof v.lessonCompleted === 'boolean') item.lessonCompleted = v.lessonCompleted;
+    if (typeof v.independentAttempts === 'number') {
+      item.independentAttempts = Math.max(0, Math.round(v.independentAttempts));
+    }
+    if (typeof v.independentCorrect === 'number') {
+      item.independentCorrect = Math.max(0, Math.round(v.independentCorrect));
+    }
+    if (typeof v.assistedAttempts === 'number') {
+      item.assistedAttempts = Math.max(0, Math.round(v.assistedAttempts));
+    }
+    if (v.retentionStage === 0 || v.retentionStage === 1 || v.retentionStage === 2 || v.retentionStage === 3) {
+      item.retentionStage = v.retentionStage;
+    }
+    if (typeof v.nextReviewAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v.nextReviewAt)) {
+      item.nextReviewAt = v.nextReviewAt;
+    }
+    if (typeof v.lastIndependentAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v.lastIndependentAt)) {
+      item.lastIndependentAt = v.lastIndependentAt;
+    }
+    if (v.diagnosedLevel === 1 || v.diagnosedLevel === 2 || v.diagnosedLevel === 3) {
+      item.diagnosedLevel = v.diagnosedLevel;
+    }
+    trimmedSkillMap[k] = item;
   }
 
   return {

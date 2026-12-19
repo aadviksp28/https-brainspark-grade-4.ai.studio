@@ -2,6 +2,19 @@ export type SubjectId = 'math' | 'english' | 'evs' | 'custom';
 export type CoreSubjectId = 'math' | 'english' | 'evs';
 export type DifficultyLevel = 1 | 2 | 3;
 
+export type EnrichmentTag =
+  | 'singapore_cpa'
+  | 'common_core_reasoning'
+  | 'ngss_investigation';
+
+export type AnswerMode =
+  | 'mcq'
+  | 'number'
+  | 'fraction'
+  | 'shade_fraction'
+  | 'compare'
+  | 'short_explain';
+
 export type QuestionVisualSpec =
   | {
       type: 'fraction_bar';
@@ -30,6 +43,81 @@ export type QuestionVisualSpec =
       ones: number;
     };
 
+export type FractionModelSpec =
+  | {
+      mode: 'bar';
+      denominator: number;
+      initialShaded?: number;
+      label?: string;
+    }
+  | {
+      mode: 'circle';
+      denominator: number;
+      initialShaded?: number;
+      label?: string;
+    }
+  | {
+      mode: 'equivalent_strips';
+      baseNum: number;
+      baseDen: number;
+      compareDen: number;
+      initialCompareNum?: number;
+      label?: string;
+    }
+  | {
+      mode: 'number_line';
+      denominator: number;
+      markers: Array<{ num: number; label: string; color?: string }>;
+      label?: string;
+    }
+  | {
+      mode: 'combine';
+      denominator: number;
+      firstNum: number;
+      secondNum: number;
+      operation: 'add' | 'subtract';
+      label?: string;
+    };
+
+export interface HintLadder {
+  visualNudge: string;
+  strategyClue: string;
+  firstStep: string;
+  walkthrough: string[];
+}
+
+export interface PathwayLessonSlide {
+  step: 1 | 2 | 3;
+  kind: 'concrete' | 'pictorial' | 'abstract';
+  title: string;
+  body: string;
+  exampleCaption?: string;
+  model?: FractionModelSpec;
+  ruleHighlight?: string;
+}
+
+export interface PathwayNode {
+  id: string;
+  subject: CoreSubjectId;
+  order: number;
+  code: string;
+  title: string;
+  shortDesc: string;
+  prerequisites: string[];
+  cbseGoal: string;
+  enrichmentTag?: EnrichmentTag;
+  enrichmentLabel?: string;
+  lessonSlides: PathwayLessonSlide[];
+  guidedCheck: {
+    prompt: string;
+    options: string[];
+    correctIndex: number;
+    feedback: string;
+  };
+  masteryIndependentTarget: number;
+  requiresSpecialMode?: AnswerMode;
+}
+
 export interface SkillDefinition {
   id: string;
   subject: CoreSubjectId;
@@ -42,22 +130,41 @@ export interface SkillMastery {
   attempts: number;
   correct: number;
   lastPracticed: string;
+  // Additive learning-release metrics (optional for v3 backward compatibility)
+  lessonCompleted?: boolean;
+  independentAttempts?: number;
+  independentCorrect?: number;
+  assistedAttempts?: number;
+  retentionStage?: 0 | 1 | 2 | 3; // 0=learning, 1=+2d, 2=+4d, 3=+7d retained
+  nextReviewAt?: string; // YYYY-MM-DD
+  lastIndependentAt?: string; // YYYY-MM-DD
+  diagnosedLevel?: DifficultyLevel;
 }
 
 export interface QuizQuestion {
   id: string;
   subject: SubjectId;
   skillId?: string;
+  nodeId?: string;
   topic: string;
   difficulty: DifficultyLevel;
   passage?: string;
   visual?: QuestionVisualSpec;
+  fractionModel?: FractionModelSpec;
   question: string;
   options: string[];
   correctIndex: number;
+  answerMode?: AnswerMode;
+  acceptedAnswers?: string[]; // normalized strings e.g. ['1/2', '2/4'] or ['36']
+  requireSimplified?: boolean;
+  unitLabel?: string;
+  compareValues?: [string, string]; // for 'compare' mode (<, =, >)
+  explainStarter?: string;
   hint: string;
+  hintLadder?: HintLadder;
   workedExample: string;
   explanation: string;
+  enrichmentTag?: EnrichmentTag;
   source?: 'bank' | 'gemini' | 'gemini-worksheet';
 }
 
@@ -103,7 +210,12 @@ export interface ExplainResult {
 }
 
 export type SparkyMood = 'idle' | 'thinking' | 'explain' | 'celebrate';
-export type SparkyChatMode = 'clue' | 'first_step' | 'walkthrough' | 'followup';
+export type SparkyChatMode =
+  | 'clue'
+  | 'strategy'
+  | 'first_step'
+  | 'walkthrough'
+  | 'followup';
 
 export interface SparkyMessage {
   id: string;
@@ -111,12 +223,43 @@ export interface SparkyMessage {
   text: string;
   mood?: SparkyMood;
   label?: string;
+  rung?: 1 | 2 | 3 | 4;
 }
 
 export interface SparkyReply {
   reply: string;
   mood: SparkyMood;
   steps: string[];
+}
+
+export interface DiagnosticAnswerRecord {
+  questionId: string;
+  subject: CoreSubjectId;
+  skillId?: string;
+  correct: boolean;
+}
+
+export interface DiagnosticState {
+  status: 'not_started' | 'in_progress' | 'done';
+  completedAt?: string;
+  answers: DiagnosticAnswerRecord[];
+  recommendedLevels?: Record<CoreSubjectId, DifficultyLevel>;
+  summary?: string;
+}
+
+export interface DailyPlanItem {
+  id: string;
+  type: 'pathway' | 'review' | 'english' | 'science';
+  subject: CoreSubjectId;
+  targetId: string | null;
+  label: string;
+  subtitle: string;
+  completed: boolean;
+}
+
+export interface DailyPlanState {
+  date: string; // YYYY-MM-DD
+  items: DailyPlanItem[];
 }
 
 export interface AppState {
@@ -141,4 +284,9 @@ export interface AppState {
     numberBlaster: number;
     patternDash: number;
   };
+  // Additive learning-release preferences (kept local safely; skillMastery syncs to cloud)
+  enrichmentEnabled?: Record<CoreSubjectId, boolean>;
+  parentUnlockedNodes?: string[];
+  diagnostic?: DiagnosticState;
+  dailyPlan?: DailyPlanState;
 }

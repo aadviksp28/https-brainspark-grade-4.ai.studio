@@ -37,6 +37,16 @@ export const DEFAULT_STATE: AppState = {
     numberBlaster: 0,
     patternDash: 0,
   },
+  enrichmentEnabled: {
+    math: true,
+    english: true,
+    evs: true,
+  },
+  parentUnlockedNodes: [],
+  diagnostic: {
+    status: 'not_started',
+    answers: [],
+  },
 };
 
 export function loadAppState(): AppState {
@@ -60,6 +70,26 @@ export function loadAppState(): AppState {
         ...DEFAULT_STATE.highScores,
         ...(parsed.highScores ?? {}),
       },
+      enrichmentEnabled: {
+        math: true,
+        english: true,
+        evs: true,
+        ...(parsed.enrichmentEnabled ?? {}),
+      },
+      parentUnlockedNodes: Array.isArray(parsed.parentUnlockedNodes)
+        ? parsed.parentUnlockedNodes
+        : [],
+      diagnostic: parsed.diagnostic
+        ? {
+            status: parsed.diagnostic.status ?? 'not_started',
+            completedAt: parsed.diagnostic.completedAt,
+            answers: Array.isArray(parsed.diagnostic.answers) ? parsed.diagnostic.answers : [],
+            recommendedLevels: parsed.diagnostic.recommendedLevels,
+            summary: parsed.diagnostic.summary,
+          }
+        : { status: 'not_started', answers: [] },
+      dailyPlan:
+        parsed.dailyPlan && parsed.dailyPlan.date === today ? parsed.dailyPlan : undefined,
       skillMastery: parsed.skillMastery ?? {},
       customQuizzes: Array.isArray(parsed.customQuizzes) ? parsed.customQuizzes : [],
       missedQuestions: Array.isArray(parsed.missedQuestions) ? parsed.missedQuestions : [],
