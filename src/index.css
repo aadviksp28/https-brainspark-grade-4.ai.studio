@@ -68,12 +68,27 @@
   }
 }
 
+@keyframes sparkyFloat {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+.animate-sparky-float {
+  animation: sparkyFloat 2.8s ease-in-out infinite;
+}
+
 .animate-settle {
   animation: settleIn 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-settle {
+  .animate-settle,
+  .animate-sparky-float {
     animation: none;
   }
 }

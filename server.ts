@@ -185,6 +185,27 @@ const EXPLAIN_SCHEMA = {
   required: ['strongReasoning', 'bonusXp', 'feedback'],
 };
 
+const BOT_CHAT_SCHEMA = {
+  type: 'object',
+  properties: {
+    reply: {
+      type: 'string',
+      description: 'Short, friendly, upbeat reply from Sparky the blocky robot buddy (1-3 short sentences max, easy for an 8-year-old)',
+    },
+    mood: {
+      type: 'string',
+      enum: ['thinking', 'explain', 'celebrate'],
+      description: 'Avatar expression matching the reply tone',
+    },
+    steps: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'For walkthrough mode only: 3 to 5 clear, bite-sized numbered explanation steps. For clue/first_step/followup return an empty array []',
+    },
+  },
+  required: ['reply', 'mood', 'steps'],
+};
+
 const SUBJECT_PROMPTS: Record<string, string> = {
   math: 'Grade 4 Mathematics & Logic (Indian CBSE/ICSE syllabus: multi-digit operations, fractions, patterns, time & calendar, perimeter & shapes, money in ₹, and practical word problems)',
   english: 'Grade 4 English Grammar & Comprehension (Indian CBSE/ICSE syllabus: nouns, pronouns, verbs & tenses, adjectives, adverbs, articles, prepositions, punctuation, synonyms/antonyms, or short comprehension passage)',
@@ -485,6 +506,142 @@ Evaluate warmly:
       strongReasoning: Boolean(parsed.strongReasoning),
       bonusXp,
       feedback: String(parsed.feedback || 'Great job putting your thinking into words!').trim(),
+    });
+  } catch (err) {
+    res.status(getErrorStatus(err)).json({ error: getSafeErrorMessage(err) });
+  }
+});
+
+app.post('/api/gemini/bot-chat', geminiRateLimit, async (req, res) => {
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'Gemini API key is not configured on the server.',
+      code: 'GEMINI_NOT_CONFIGURED',
+    });
+    return;
+  }
+
+  const question = req.body?.question;
+  if (!question || typeof question.question !== 'string' || !Array.isArray(question.options)) {
+    res.status(400).json({ error: 'Invalid question payload for Sparky.' });
+    return;
+  }
+
+  const allowedModes = ['clue', 'first_step', 'walkthrough', 'followup'];
+  const mode = allowedModes.includes(req.body?.mode) ? req.body.mode : 'clue';
+  const submitted = Boolean(req.body?.submitted);
+  const selectedIdx =
+    typeof req.body?.selectedOptionIndex === 'number' &&
+    req.body.selectedOptionIndex >= 0 &&
+    req.body.selectedOptionIndex < question.options.length
+      ? req.body.selectedOptionIndex
+      : null;
+  const userMessage =
+    typeof req.body?.userMessage === 'string' ? req.body.userMessage.trim().slice(0, 300) : '';
+  const history = Array.isArray(req.body?.history)
+    ? req.body.history
+        .slice(-6)
+        .filter(
+          (h: unknown) =>
+            h &&
+            typeof h === 'object' &&
+            typeof (h as { text?: unknown }).text === 'string'
+        )
+        .map(
+          (h: { role?: string; text: string }) =>
+            `${h.role === 'kid' ? 'Student' : 'Sparky'}: ${h.text.slice(0, 240)}`
+        )
+        .join('\n')
+    : '';
+
+  const optionsText = question.options
+    .slice(0, 4)
+    .map((o: unknown, i: number) => `(${i + 1}) ${String(o)}`)
+    .join(' | ');
+  const correctIdx = Math.min(3, Math.max(0, Number(question.correctIndex) || 0));
+  const correctText = String(question.options[correctIdx] ?? '');
+  const selectedText = selectedIdx !== null ? String(question.options[selectedIdx] ?? '') : '';
+
+  const allowAnswerReveal = submitted || mode === 'walkthrough';
+  const spoilerRule = allowAnswerReveal
+    ? `You MAY reveal and explain the final correct answer (#${correctIdx + 1}: "${correctText}").`
+    : `STRICT NO-SPOILER RULE: Do NOT say the final answer, do NOT quote "${correctText}", do NOT say the option number #${correctIdx + 1}, and do NOT narrow down to a single choice!`;
+
+  let modeInstruction = '';
+  if (mode === 'clue') {
+    modeInstruction =
+      'Give ONE playful, gentle micro-clue (1-2 short sentences) that points to the right idea. Return steps: [].';
+  } else if (mode === 'first_step') {
+    modeInstruction =
+      'Give ONLY the first concrete action the student can try on their scratchpad right now (1-2 short sentences). Return steps: [].';
+  } else if (mode === 'walkthrough') {
+    modeInstruction = `Walk through the FULL solution step by step for an 8-year-old!
+- Put a warm 1-sentence intro in "reply" (e.g., "No worries! Let's build the answer together, brick by brick!").
+- Put 3 to 5 super clear, bite-sized steps in "steps" ending with the final answer clearly stated.
+- Set mood to "explain".`;
+  } else {
+    modeInstruction = `Answer the student's follow-up question warmly and clearly in 1-3 short sentences!
+Student asked: "${userMessage || 'Can you explain that simply?'}"
+${
+  selectedIdx !== null && selectedIdx !== correctIdx && allowAnswerReveal
+    ? `If helpful, kindly explain why their pick ("${selectedText}") isn't quite right and gently point toward "${correctText}".`
+    : selectedIdx !== null && !allowAnswerReveal
+      ? `The student is currently thinking about option #${selectedIdx + 1} ("${selectedText}") — nudge their thinking kindly without spoiling the answer!`
+      : ''
+}
+Return steps: [].`;
+  }
+
+  const prompt = `${question.passage ? `Passage: "${String(question.passage)}"\n` : ''}Topic: ${String(question.topic || 'Grade 4 Practice')}
+Question: ${question.question}
+Options: ${optionsText}
+Correct option: #${correctIdx + 1}: "${correctText}"
+${selectedIdx !== null ? `Student picked: #${selectedIdx + 1}: "${selectedText}"` : 'Student has not picked yet.'}
+${question.workedExample ? `Reference worked example:\n${String(question.workedExample)}` : ''}
+${history ? `Recent chat:\n${history}` : ''}
+
+${spoilerRule}
+${modeInstruction}`;
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: FAST_MODEL,
+      input: prompt,
+      system_instruction:
+        'You are Sparky, a cheerful, blocky toy-robot study buddy for an 8-year-old Grade 4 student in India. You talk with upbeat kid-friendly energy (occasional playful robot charm like "Beep-boop!" or "brick by brick!", never annoying), use simple words, Indian context (₹, metres) when relevant, and short sentences. Never say "Roblox".',
+      generation_config: { thinking_level: 'low' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: BOT_CHAT_SCHEMA,
+      },
+      store: false,
+    });
+
+    const jsonText = interaction.output_text?.trim();
+    if (!jsonText) {
+      res.status(502).json({ error: 'Sparky stayed quiet for a second. Try again!' });
+      return;
+    }
+
+    const parsed = JSON.parse(jsonText);
+    const mood = ['thinking', 'explain', 'celebrate'].includes(parsed.mood)
+      ? parsed.mood
+      : mode === 'clue'
+        ? 'thinking'
+        : 'explain';
+    const steps = Array.isArray(parsed.steps)
+      ? parsed.steps
+          .map((s: unknown) => String(s).trim())
+          .filter(Boolean)
+          .slice(0, 6)
+      : [];
+
+    res.json({
+      reply: String(parsed.reply || "Let's tackle this one small step at a time!").trim(),
+      mood,
+      steps,
     });
   } catch (err) {
     res.status(getErrorStatus(err)).json({ error: getSafeErrorMessage(err) });

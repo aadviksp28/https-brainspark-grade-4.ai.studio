@@ -4,6 +4,9 @@ import type {
   DifficultyLevel,
   ExplainResult,
   QuizQuestion,
+  SparkyChatMode,
+  SparkyMessage,
+  SparkyReply,
   WorkCheckResult,
 } from '../types';
 
@@ -50,6 +53,35 @@ export async function requestHintFromCoach(params: {
     throw new Error(data?.error || 'Hint Coach is unavailable right now.');
   }
   return String(data.hint || '').trim();
+}
+
+export async function requestSparkyReply(params: {
+  question: QuizQuestion;
+  mode: SparkyChatMode;
+  userMessage?: string;
+  history?: Pick<SparkyMessage, 'role' | 'text'>[];
+  submitted: boolean;
+  selectedOptionIndex?: number | null;
+}): Promise<SparkyReply> {
+  const res = await fetch('/api/gemini/bot-chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.error || 'Sparky is taking a quick power nap.');
+  }
+  return {
+    reply: String(data?.reply || "Let's solve this step by step!").trim(),
+    mood:
+      data?.mood === 'celebrate' || data?.mood === 'thinking' || data?.mood === 'explain'
+        ? data.mood
+        : 'explain',
+    steps: Array.isArray(data?.steps)
+      ? data.steps.map((s: unknown) => String(s).trim()).filter(Boolean)
+      : [],
+  };
 }
 
 export async function checkScratchpadWork(params: {

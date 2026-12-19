@@ -94,13 +94,25 @@ export default function ScratchpadCanvas({
     const canvas = canvasRef.current;
     if (!container || !canvas) return;
 
+    let rafId: number | null = null;
+    let lastCssW = 0;
+    let lastCssH = 0;
+
     const resizeCanvas = () => {
-      const rect = container.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return;
+      const cssW = Math.round(container.clientWidth);
+      const cssH = Math.round(container.clientHeight);
+      if (cssW === 0 || cssH === 0) return;
+      if (cssW === lastCssW && cssH === lastCssH) return;
+
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const targetW = Math.floor(rect.width * dpr);
-      const targetH = Math.floor(rect.height * dpr);
-      if (canvas.width === targetW && canvas.height === targetH) return;
+      const targetW = Math.round(cssW * dpr);
+      const targetH = Math.round(cssH * dpr);
+
+      if (Math.abs(canvas.width - targetW) <= 1 && Math.abs(canvas.height - targetH) <= 1) {
+        lastCssW = cssW;
+        lastCssH = cssH;
+        return;
+      }
 
       let preserved: HTMLCanvasElement | null = null;
       if (canvas.width > 0 && canvas.height > 0) {
@@ -111,8 +123,11 @@ export default function ScratchpadCanvas({
         pCtx?.drawImage(canvas, 0, 0);
       }
 
+      lastCssW = cssW;
+      lastCssH = cssH;
       canvas.width = targetW;
       canvas.height = targetH;
+
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -120,16 +135,24 @@ export default function ScratchpadCanvas({
       ctx.lineJoin = 'round';
 
       if (preserved) {
-        ctx.drawImage(preserved, 0, 0, rect.width, rect.height);
+        ctx.drawImage(preserved, 0, 0, cssW, cssH);
       }
       historyRef.current = [];
       setCanUndo(false);
     };
 
+    const scheduleResize = () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(resizeCanvas);
+    };
+
     resizeCanvas();
-    const observer = new ResizeObserver(resizeCanvas);
+    const observer = new ResizeObserver(scheduleResize);
     observer.observe(container);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
   }, []);
 
   const getCoords = (e: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -388,7 +411,7 @@ export default function ScratchpadCanvas({
       {/* Drawing Surface */}
       <div
         ref={containerRef}
-        className={`relative flex-1 min-h-[360px] lg:min-h-[460px] ${paperClass} touch-none`}
+        className={`relative flex-1 min-h-[340px] lg:min-h-0 overflow-hidden ${paperClass} touch-none`}
       >
         <canvas
           ref={canvasRef}
@@ -396,7 +419,7 @@ export default function ScratchpadCanvas({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
-          className={`w-full h-full block ${
+          className={`absolute inset-0 w-full h-full block ${
             tool === 'eraser' ? 'cursor-cell' : 'cursor-crosshair'
           }`}
         />

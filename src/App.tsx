@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Flag,
   Layers,
-  Lightbulb,
   Lock,
   MessageSquarePlus,
   Star,
@@ -23,6 +22,9 @@ import type {
   FlaggedQuestion,
   MissedQuestion,
   QuizQuestion,
+  SparkyChatMode,
+  SparkyMessage,
+  SparkyMood,
   SubjectId,
 } from './types';
 import { DIFFICULTY_META, FALLBACK_QUESTIONS, SKILL_TREE, SUBJECTS } from './data/questionBank';
@@ -37,7 +39,7 @@ import {
   checkServerHealth,
   evaluateExplanation,
   requestAdaptiveQuestion,
-  requestHintFromCoach,
+  requestSparkyReply,
 } from './services/studyApi';
 import {
   auth,
@@ -59,6 +61,7 @@ import QuestionVisual from './components/QuestionVisual';
 import SkillTreeModal from './components/SkillTreeModal';
 import RewardMiniGame from './components/RewardMiniGame';
 import ParentModeModal from './components/ParentModeModal';
+import SparkyHintCoach, { SparkyAvatar } from './components/SparkyHintCoach';
 
 export default function App() {
   const [appState, setAppState] = useState<AppState>(() => loadAppState());
@@ -87,10 +90,16 @@ export default function App() {
   const [submitted, setSubmitted] = useState(false);
   const [isCorrect, setIsCorrect] = useState(false);
 
-  // Hint Coach
-  const [hintLevel, setHintLevel] = useState(0);
-  const [hintText, setHintText] = useState('');
-  const [loadingHint, setLoadingHint] = useState(false);
+  // Sparky Blocky Bot Hint Coach
+  const [sparkyOpen, setSparkyOpen] = useState(false);
+  const [sparkyMood, setSparkyMood] = useState<SparkyMood>('idle');
+  const [sparkyMessages, setSparkyMessages] = useState<SparkyMessage[]>([]);
+  const [sparkyWalkthroughSteps, setSparkyWalkthroughSteps] = useState<string[]>([]);
+  const [sparkyRevealedSteps, setSparkyRevealedSteps] = useState(0);
+  const [sparkyLoading, setSparkyLoading] = useState(false);
+  const [sparkyHasClue, setSparkyHasClue] = useState(false);
+  const [sparkyHasFirstStep, setSparkyHasFirstStep] = useState(false);
+  const [sparkySpeaking, setSparkySpeaking] = useState(false);
 
   // Adaptive feedback & Explain-Back bonus
   const [adaptiveNotice, setAdaptiveNotice] = useState('');
@@ -208,6 +217,7 @@ export default function App() {
       window.speechSynthesis.cancel();
     }
     setIsSpeaking(false);
+    setSparkySpeaking(false);
   }, []);
 
   const handleReadAloud = useCallback(() => {
@@ -307,8 +317,14 @@ export default function App() {
       setSelectedOption(null);
       setSubmitted(false);
       setIsCorrect(false);
-      setHintLevel(0);
-      setHintText('');
+      setSparkyOpen(false);
+      setSparkyMood('idle');
+      setSparkyMessages([]);
+      setSparkyWalkthroughSteps([]);
+      setSparkyRevealedSteps(0);
+      setSparkyLoading(false);
+      setSparkyHasClue(false);
+      setSparkyHasFirstStep(false);
       setNudgeMessage('');
       setQuestionNotice('');
       setShowExplainBox(false);
@@ -419,37 +435,235 @@ export default function App() {
     });
   };
 
-  const handleRequestHint = useCallback(async () => {
-    if (!currentQuestion || submitted || loadingHint) return;
-    const nextLevel: 1 | 2 = hintLevel === 0 ? 1 : 2;
-    playSound('hint', appStateRef.current.soundEnabled);
+  const buildFallbackSparkyReply = useCallback(
+    (question: QuizQuestion, mode: SparkyChatMode): { reply: string; mood: SparkyMood; steps: string[] } => {
+      const workedLines = question.workedExample
+        .split('\n')
+        .map((line) => line.replace(/^\d+[.)]\s*/, '').trim())
+        .filter(Boolean);
+      const rightAnswer = question.options[question.correctIndex] || '';
 
-    if (!geminiAvailable) {
-      const firstStep =
-        currentQuestion.workedExample.split('\n').filter(Boolean)[0] ||
-        'Break the problem into small steps on the scratchpad.';
-      setHintLevel(nextLevel);
-      setHintText(nextLevel === 1 ? currentQuestion.hint : `First step to try: ${firstStep}`);
+      if (mode === 'clue') {
+        return {
+          reply: question.hint || 'Read each clue in the question carefully — you can spot the pattern!',
+          mood: 'thinking',
+          steps: [],
+        };
+      }
+      if (mode === 'first_step') {
+        return {
+          reply:
+            workedLines[0] ||
+            'Write down the important numbers or words from the question on your scratchpad first.',
+          mood: 'explain',
+          steps: [],
+        };
+      }
+      if (mode === 'walkthrough') {
+        const steps =
+          workedLines.length > 0
+            ? [...workedLines, `So the correct answer is: ${rightAnswer}.`]
+            : [
+                question.hint || 'Spot the key clue inside the question.',
+                question.explanation || `Putting it together gives ${rightAnswer}.`,
+                `Final answer: ${rightAnswer}.`,
+              ];
+        return {
+          reply: "No worries! Let's build this solution together, brick by brick.",
+          mood: 'explain',
+          steps,
+        };
+      }
+      return {
+        reply: submitted
+          ? `${question.explanation || 'Great try!'} The correct answer is "${rightAnswer}".`
+          : question.hint || 'Try breaking the question into one small step on the scratchpad!',
+        mood: 'explain',
+        steps: [],
+      };
+    },
+    [submitted]
+  );
+
+  const speakSparkyText = useCallback((text: string) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text.trim()) return;
+    window.speechSynthesis.cancel();
+    setIsSpeaking(false);
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.rate = 0.96;
+    utterance.pitch = 1.08;
+    utterance.lang = 'en-IN';
+    utterance.onend = () => setSparkySpeaking(false);
+    utterance.onerror = () => setSparkySpeaking(false);
+    setSparkySpeaking(true);
+    window.speechSynthesis.speak(utterance);
+  }, []);
+
+  const handleToggleSpeakSparky = useCallback(() => {
+    if (sparkySpeaking) {
+      stopSpeaking();
       return;
     }
-
-    setLoadingHint(true);
-    try {
-      const coachHint = await requestHintFromCoach({
-        question: currentQuestion,
-        hintLevel: nextLevel,
-      });
-      setHintLevel(nextLevel);
-      setHintText(coachHint);
-    } catch {
-      const firstStep =
-        currentQuestion.workedExample.split('\n').filter(Boolean)[0] || currentQuestion.hint;
-      setHintLevel(nextLevel);
-      setHintText(nextLevel === 1 ? currentQuestion.hint : `First step to try: ${firstStep}`);
-    } finally {
-      setLoadingHint(false);
+    const visibleSteps = sparkyWalkthroughSteps.slice(0, sparkyRevealedSteps);
+    const latestSparky = [...sparkyMessages].reverse().find((m) => m.role === 'sparky');
+    const textToRead =
+      visibleSteps.length > 0
+        ? visibleSteps[visibleSteps.length - 1]
+        : latestSparky?.text || '';
+    if (textToRead) {
+      speakSparkyText(textToRead);
     }
-  }, [currentQuestion, geminiAvailable, hintLevel, loadingHint, submitted]);
+  }, [
+    sparkyMessages,
+    sparkyRevealedSteps,
+    sparkySpeaking,
+    sparkyWalkthroughSteps,
+    speakSparkyText,
+    stopSpeaking,
+  ]);
+
+  const handleSparkyMode = useCallback(
+    async (mode: SparkyChatMode, userMessage?: string) => {
+      if (!currentQuestion || sparkyLoading) return;
+      setSparkyOpen(true);
+      playSound('hint', appStateRef.current.soundEnabled);
+
+      const historySnapshot = sparkyMessages
+        .slice(-6)
+        .map((m) => ({ role: m.role, text: m.text }));
+
+      if (mode === 'followup' && userMessage) {
+        setSparkyMessages((prev) => [
+          ...prev,
+          {
+            id: `kid-${Date.now()}`,
+            role: 'kid',
+            text: userMessage,
+          },
+        ]);
+      }
+
+      if (mode === 'clue') setSparkyHasClue(true);
+      if (mode === 'first_step') setSparkyHasFirstStep(true);
+
+      const modeLabel =
+        mode === 'clue'
+          ? 'Clue'
+          : mode === 'first_step'
+            ? 'First Step'
+            : mode === 'walkthrough'
+              ? 'Step-by-Step Walkthrough'
+              : undefined;
+
+      setSparkyMood('thinking');
+
+      if (!geminiAvailable) {
+        const fb = buildFallbackSparkyReply(currentQuestion, mode);
+        setSparkyMood(fb.mood);
+        setSparkyMessages((prev) => [
+          ...prev,
+          {
+            id: `spk-${Date.now()}`,
+            role: 'sparky',
+            text: fb.reply,
+            mood: fb.mood,
+            label: modeLabel,
+          },
+        ]);
+        if (mode === 'walkthrough' && fb.steps.length > 0) {
+          setSparkyWalkthroughSteps(fb.steps);
+          setSparkyRevealedSteps(1);
+        }
+        return;
+      }
+
+      setSparkyLoading(true);
+      try {
+        const reply = await requestSparkyReply({
+          question: currentQuestion,
+          mode,
+          userMessage,
+          history: historySnapshot,
+          submitted,
+          selectedOptionIndex: selectedOption,
+        });
+        setSparkyMood(reply.mood);
+        setSparkyMessages((prev) => [
+          ...prev,
+          {
+            id: `spk-${Date.now()}`,
+            role: 'sparky',
+            text: reply.reply,
+            mood: reply.mood,
+            label: modeLabel,
+          },
+        ]);
+        if (mode === 'walkthrough' && reply.steps.length > 0) {
+          setSparkyWalkthroughSteps(reply.steps);
+          setSparkyRevealedSteps(1);
+        }
+      } catch {
+        const fb = buildFallbackSparkyReply(currentQuestion, mode);
+        setSparkyMood(fb.mood);
+        setSparkyMessages((prev) => [
+          ...prev,
+          {
+            id: `spk-${Date.now()}`,
+            role: 'sparky',
+            text: fb.reply,
+            mood: fb.mood,
+            label: modeLabel,
+          },
+        ]);
+        if (mode === 'walkthrough' && fb.steps.length > 0) {
+          setSparkyWalkthroughSteps(fb.steps);
+          setSparkyRevealedSteps(1);
+        }
+      } finally {
+        setSparkyLoading(false);
+      }
+    },
+    [
+      buildFallbackSparkyReply,
+      currentQuestion,
+      geminiAvailable,
+      selectedOption,
+      sparkyLoading,
+      sparkyMessages,
+      submitted,
+    ]
+  );
+
+  const handleRequestHint = useCallback(() => {
+    if (!currentQuestion || sparkyLoading) return;
+    if (!sparkyOpen) {
+      setSparkyOpen(true);
+      if (sparkyMessages.length === 0) {
+        handleSparkyMode(submitted ? 'walkthrough' : 'clue');
+      }
+      return;
+    }
+    if (!submitted && !sparkyHasClue) {
+      handleSparkyMode('clue');
+    } else if (!submitted && !sparkyHasFirstStep) {
+      handleSparkyMode('first_step');
+    } else if (sparkyWalkthroughSteps.length === 0) {
+      handleSparkyMode('walkthrough');
+    } else if (sparkyRevealedSteps < sparkyWalkthroughSteps.length) {
+      setSparkyRevealedSteps((n) => Math.min(sparkyWalkthroughSteps.length, n + 1));
+    }
+  }, [
+    currentQuestion,
+    handleSparkyMode,
+    sparkyHasClue,
+    sparkyHasFirstStep,
+    sparkyLoading,
+    sparkyMessages.length,
+    sparkyOpen,
+    sparkyRevealedSteps,
+    sparkyWalkthroughSteps.length,
+    submitted,
+  ]);
 
   const handleSubmit = useCallback(() => {
     if (!currentQuestion || submitted || loadingQuestion) return;
@@ -466,6 +680,7 @@ export default function App() {
     setAdaptiveNotice('');
     setWorkedExampleText('');
     setExplainResult(null);
+    setSparkyMood(correct ? 'celebrate' : 'explain');
 
     const subj = activeSubject;
     const currDiff = prev.difficultyBySubject[subj] ?? 1;
@@ -664,6 +879,7 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (showReportForm) setShowReportForm(false);
+        else if (sparkyOpen) setSparkyOpen(false);
         else if (showSkillTree) setShowSkillTree(false);
         else if (showParentModal) setShowParentModal(false);
         return;
@@ -688,7 +904,7 @@ export default function App() {
         } else {
           handleSubmit();
         }
-      } else if ((e.key === 'h' || e.key === 'H') && !submitted) {
+      } else if (e.key === 'h' || e.key === 'H') {
         e.preventDefault();
         handleRequestHint();
       }
@@ -705,6 +921,7 @@ export default function App() {
     showParentModal,
     showReportForm,
     showSkillTree,
+    sparkyOpen,
     submitted,
   ]);
 
@@ -854,11 +1071,11 @@ export default function App() {
         </div>
 
         {/* 2-Column Split Workspace */}
-        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch lg:h-[calc(100vh-156px)] lg:min-h-[560px] lg:max-h-[820px]">
           {/* LEFT PANEL */}
-          <section className="lg:col-span-7 flex flex-col gap-4">
-            <div className="bg-white rounded-2xl border border-slate-200 p-7 lg:p-8 flex-1 flex flex-col justify-between">
-              <div>
+          <section className="lg:col-span-7 flex flex-col gap-3 min-h-0">
+            <div className="bg-white rounded-2xl border border-slate-200 p-7 lg:p-8 flex-1 min-h-0 flex flex-col justify-between">
+              <div className="flex-1 min-h-0 overflow-y-auto pr-1">
                 {/* Progress Bar + Read Aloud / Report Controls */}
                 <div className="mb-6">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-500 mb-2 tabular-nums">
@@ -1036,18 +1253,23 @@ export default function App() {
                   )
                 )}
 
-                {hintText && (
-                  <div className="mb-4 p-4 rounded-xl bg-sky-50 border border-sky-200 flex items-start gap-3 animate-settle">
-                    <Lightbulb className="w-5 h-5 text-sky-700 shrink-0 mt-0.5" />
-                    <div>
-                      <p className="text-xs font-bold text-sky-800 mb-0.5">
-                        Hint Coach · Step {hintLevel} of 2
-                      </p>
-                      <p className="text-sm text-slate-800 leading-relaxed whitespace-pre-line">
-                        {hintText}
+                {sparkyMessages.length > 0 && !sparkyOpen && (
+                  <button
+                    type="button"
+                    onClick={() => setSparkyOpen(true)}
+                    className="mb-4 w-full text-left p-3.5 rounded-xl bg-sky-50 hover:bg-sky-100/80 border border-sky-200 flex items-center gap-3 transition-colors animate-settle"
+                  >
+                    <SparkyAvatar mood={sparkyMood} sizeClass="w-10 h-10" alt="Sparky" />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-bold text-sky-800">Sparky · Study Bot</p>
+                      <p className="text-xs text-slate-700 truncate">
+                        {[...sparkyMessages].reverse().find((m) => m.role === 'sparky')?.text}
                       </p>
                     </div>
-                  </div>
+                    <span className="text-xs font-semibold text-sky-700 whitespace-nowrap shrink-0">
+                      Open
+                    </span>
+                  </button>
                 )}
 
                 {nudgeMessage && (
@@ -1062,29 +1284,51 @@ export default function App() {
                 {submitted && currentQuestion && (
                   <div
                     role="status"
-                    className={`mb-4 p-4 rounded-xl border animate-settle ${
+                    className={`mb-4 p-4 rounded-xl border animate-settle flex items-start gap-3 ${
                       isCorrect
                         ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
                         : 'bg-rose-50 border-rose-200 text-rose-950'
                     }`}
                   >
-                    <p className="font-bold text-sm mb-1 flex items-center gap-2">
-                      {isCorrect ? (
-                        <>
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                          Correct · +{10 * activeDiff} XP
-                        </>
-                      ) : (
-                        <>
-                          <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                          Not quite · Correct answer: “
-                          {currentQuestion.options[currentQuestion.correctIndex]}”
-                        </>
-                      )}
-                    </p>
-                    <p className="text-sm leading-relaxed opacity-90">
-                      {currentQuestion.explanation}
-                    </p>
+                    <SparkyAvatar
+                      mood={isCorrect ? 'celebrate' : 'explain'}
+                      sizeClass="w-11 h-11"
+                      alt={isCorrect ? 'Sparky celebrating' : 'Sparky ready to explain'}
+                    />
+                    <div className="flex-1 min-w-0">
+                      <p className="font-bold text-sm mb-1 flex items-center gap-2">
+                        {isCorrect ? (
+                          <>
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                            Correct · +{10 * activeDiff} XP
+                          </>
+                        ) : (
+                          <>
+                            <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                            Not quite · Correct answer: “
+                            {currentQuestion.options[currentQuestion.correctIndex]}”
+                          </>
+                        )}
+                      </p>
+                      <p className="text-sm leading-relaxed opacity-90">
+                        {currentQuestion.explanation}
+                      </p>
+                      <div className="mt-2">
+                        <button
+                          type="button"
+                          onClick={() => handleSparkyMode('walkthrough')}
+                          className={`inline-flex items-center gap-1.5 text-xs font-bold underline underline-offset-2 transition-colors ${
+                            isCorrect
+                              ? 'text-emerald-800 hover:text-emerald-950'
+                              : 'text-rose-800 hover:text-rose-950'
+                          }`}
+                        >
+                          {isCorrect
+                            ? 'Ask Sparky for a step-by-step recap'
+                            : 'Ask Sparky to explain step by step'}
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 )}
 
@@ -1129,19 +1373,29 @@ export default function App() {
               <div className="flex flex-wrap items-center justify-between gap-3 pt-5 border-t border-slate-100">
                 <button
                   type="button"
-                  disabled={submitted || loadingHint || loadingQuestion}
+                  disabled={loadingQuestion}
                   onClick={handleRequestHint}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 disabled:opacity-45 text-sky-900 font-semibold text-sm transition-colors whitespace-nowrap"
+                  className={`inline-flex items-center gap-2 pl-2 pr-3.5 py-1.5 rounded-xl border disabled:opacity-45 font-semibold text-sm transition-colors whitespace-nowrap ${
+                    sparkyOpen
+                      ? 'bg-sky-600 border-sky-600 text-white hover:bg-sky-700'
+                      : 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-900'
+                  }`}
                 >
-                  <Lightbulb className="w-4 h-4 text-sky-700" />
-                  {loadingHint
+                  <SparkyAvatar mood={sparkyLoading ? 'thinking' : sparkyMood} sizeClass="w-7 h-7" alt="Sparky" />
+                  {sparkyLoading
                     ? 'Thinking...'
-                    : hintLevel === 0
-                      ? 'Hint Coach'
-                      : hintLevel === 1
-                        ? 'Next Clue'
-                        : 'Show Clue Again'}
-                  <kbd className="keycap ml-1 px-1.5 py-0.5 text-[11px] rounded bg-white border border-sky-300 text-sky-800">
+                    : sparkyOpen
+                      ? 'Sparky Open'
+                      : submitted
+                        ? 'Explain with Sparky'
+                        : 'Ask Sparky'}
+                  <kbd
+                    className={`keycap ml-0.5 px-1.5 py-0.5 text-[11px] rounded border ${
+                      sparkyOpen
+                        ? 'bg-sky-500 border-sky-400 text-white'
+                        : 'bg-white border-sky-300 text-sky-800'
+                    }`}
+                  >
                     H
                   </kbd>
                 </button>
@@ -1189,7 +1443,7 @@ export default function App() {
                 <kbd className="keycap px-1.5 py-0.5 bg-white border border-slate-300 rounded text-slate-700">
                   H
                 </kbd>{' '}
-                Hint Coach
+                Ask Sparky
               </span>
               <span>
                 <kbd className="keycap px-1.5 py-0.5 bg-white border border-slate-300 rounded text-slate-700">
@@ -1200,14 +1454,42 @@ export default function App() {
             </div>
           </section>
 
-          {/* RIGHT PANEL: Digital Scratchpad with Mathpix-style Check */}
-          <section className="lg:col-span-5 flex flex-col">
-            <ScratchpadCanvas
-              questionLabel={`Q${questionCount}`}
-              currentQuestion={currentQuestion}
-              submitted={submitted}
-              geminiAvailable={geminiAvailable}
-            />
+          {/* RIGHT PANEL: Digital Scratchpad with Sparky Hint Coach Overlay */}
+          <section className="lg:col-span-5 relative flex flex-col min-h-0">
+            <div className="flex-1 min-h-0 flex flex-col">
+              <ScratchpadCanvas
+                questionLabel={`Q${questionCount}`}
+                currentQuestion={currentQuestion}
+                submitted={submitted}
+                geminiAvailable={geminiAvailable}
+              />
+            </div>
+
+            {sparkyOpen && (
+              <div className="fixed inset-3 z-50 lg:absolute lg:inset-0 lg:z-20">
+                <SparkyHintCoach
+                  mood={sparkyMood}
+                  messages={sparkyMessages}
+                  walkthroughSteps={sparkyWalkthroughSteps}
+                  revealedStepCount={sparkyRevealedSteps}
+                  loading={sparkyLoading}
+                  submitted={submitted}
+                  selectedOptionIndex={selectedOption}
+                  hasUsedClue={sparkyHasClue}
+                  hasUsedFirstStep={sparkyHasFirstStep}
+                  isSpeaking={sparkySpeaking}
+                  onRequestMode={handleSparkyMode}
+                  onRevealNextStep={() =>
+                    setSparkyRevealedSteps((n) => Math.min(sparkyWalkthroughSteps.length, n + 1))
+                  }
+                  onToggleSpeakLatest={handleToggleSpeakSparky}
+                  onClose={() => {
+                    stopSpeaking();
+                    setSparkyOpen(false);
+                  }}
+                />
+              </div>
+            )}
           </section>
         </div>
       </main>

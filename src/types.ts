@@ -102,6 +102,23 @@ export interface ExplainResult {
   feedback: string;
 }
 
+export type SparkyMood = 'idle' | 'thinking' | 'explain' | 'celebrate';
+export type SparkyChatMode = 'clue' | 'first_step' | 'walkthrough' | 'followup';
+
+export interface SparkyMessage {
+  id: string;
+  role: 'sparky' | 'kid';
+  text: string;
+  mood?: SparkyMood;
+  label?: string;
+}
+
+export interface SparkyReply {
+  reply: string;
+  mood: SparkyMood;
+  steps: string[];
+}
+
 export interface AppState {
   xp: number;
   totalAnswered: number;
