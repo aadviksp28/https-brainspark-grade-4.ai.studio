@@ -14,10 +14,25 @@ app.use(express.json({ limit: '12mb' }));
 const QUESTION_MODEL = 'gemini-helium';
 const FAST_MODEL = 'gemini-helium';
 
-// Simple per-IP in-memory rate limiter (35 Gemini requests per minute per client)
+// Simple per-IP in-memory burst rate limiter (35 Gemini requests per minute per client)
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_REQ = 35;
+
+// Fair per-account daily AI cap (protects the single shared server-side GEMINI_API_KEY)
+const DAILY_AI_CAP = 40;
+const dailyUsageBuckets = new Map<string, { day: string; count: number }>();
+
+function getTodayUtcKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function getStudentBucketKey(req: Request): string {
+  const headerUid = String(req.headers['x-student-id'] || '')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 128);
+  return headerUid ? `uid:${headerUid}` : `ip:${req.ip || 'local'}`;
+}
 
 function geminiRateLimit(req: Request, res: Response, next: NextFunction): void {
   const key = req.ip || 'local';
@@ -25,17 +40,34 @@ function geminiRateLimit(req: Request, res: Response, next: NextFunction): void 
   const entry = rateBuckets.get(key);
   if (!entry || now > entry.resetAt) {
     rateBuckets.set(key, { count: 1, resetAt: now + RATE_WINDOW_MS });
-    next();
-    return;
-  }
-  if (entry.count >= RATE_MAX_REQ) {
+  } else if (entry.count >= RATE_MAX_REQ) {
     res.status(429).json({
       error: 'You are going super fast! Please wait a few seconds before asking Gemini again.',
       code: 'RATE_LIMITED',
     });
     return;
+  } else {
+    entry.count += 1;
   }
-  entry.count += 1;
+
+  // Per-account daily fair-use limit
+  const studentKey = getStudentBucketKey(req);
+  const today = getTodayUtcKey();
+  const dayEntry = dailyUsageBuckets.get(studentKey);
+  if (!dayEntry || dayEntry.day !== today) {
+    dailyUsageBuckets.set(studentKey, { day: today, count: 1 });
+    next();
+    return;
+  }
+  if (dayEntry.count >= DAILY_AI_CAP) {
+    res.status(429).json({
+      error:
+        'Daily AI limit reached for this student account. You can keep studying seamlessly with our built-in and shared Question Bank!',
+      code: 'DAILY_LIMIT_REACHED',
+    });
+    return;
+  }
+  dayEntry.count += 1;
   next();
 }
 
@@ -777,9 +809,42 @@ async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
 
   if (!isProd) {
+    process.env.DISABLE_HMR = 'true';
+    // With HMR disabled in the preview container, serve a style-only /@vite/client
+    // shim so Vite's CSS & React Refresh imports work without opening an unused
+    // WebSocket to port 24678.
+    app.get('/@vite/client', (_req, res) => {
+      res.type('application/javascript').send(
+        [
+          'export function createHotContext() {',
+          '  return { data: {}, accept() {}, dispose() {}, prune() {}, invalidate() {}, decline() {}, on() {}, off() {}, send() {} };',
+          '}',
+          'export function updateStyle(id, content) {',
+          '  let style = document.querySelector(`style[data-vite-dev-id="${id}"]`);',
+          '  if (!style) {',
+          '    style = document.createElement("style");',
+          '    style.setAttribute("type", "text/css");',
+          '    style.setAttribute("data-vite-dev-id", id);',
+          '    document.head.appendChild(style);',
+          '  }',
+          '  style.textContent = content;',
+          '}',
+          'export function removeStyle(id) {',
+          '  const style = document.querySelector(`style[data-vite-dev-id="${id}"]`);',
+          '  if (style) style.remove();',
+          '}',
+          'export function injectQuery(url, queryToInject) {',
+          '  if (!url.includes("?")) return `${url}?${queryToInject}`;',
+          '  return `${url}&${queryToInject}`;',
+          '}',
+          'export function ErrorOverlay() {}',
+          'export default {};',
+        ].join('\n')
+      );
+    });
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false, watch: null },
       appType: 'spa',
     });
     app.use(vite.middlewares);

@@ -11,7 +11,9 @@ import {
   Layers,
   Lock,
   MessageSquarePlus,
+  PenLine,
   Star,
+  Trophy,
   Volume2,
   VolumeX,
   XCircle,
@@ -28,14 +30,22 @@ import type {
   MissedQuestion,
   PathwayNode,
   QuizQuestion,
+  RubricCheckResult,
   SparkyChatMode,
   SparkyMessage,
   SparkyMood,
   SubjectId,
 } from './types';
 import { FRACTIONS_PATHWAY_NODES, FRACTIONS_PATHWAY_QUESTIONS } from './data/fractionsPathway';
+import {
+  ENGLISH_PATHWAY_NODES,
+  ENGLISH_PATHWAY_QUESTIONS,
+  STORY_PASSAGE_MAP,
+} from './data/englishPathway';
+import { SCIENCE_PATHWAY_NODES, SCIENCE_PATHWAY_QUESTIONS } from './data/sciencePathway';
 import { DIFFICULTY_META, FALLBACK_QUESTIONS, SKILL_TREE, SUBJECTS } from './data/questionBank';
 import {
+  DEFAULT_STATE,
   calculateNextSmartScore,
   getTodayIso,
   loadAppState,
@@ -45,7 +55,9 @@ import {
   buildDailyBalancedPlan,
   checkFractionEntry,
   checkNumericEntry,
+  checkOrderSteps,
   computeNextRetentionState,
+  evaluateRubricWrite,
   isReviewDue,
 } from './utils/learning';
 import { playSound } from './utils/sound';
@@ -54,32 +66,56 @@ import {
   evaluateExplanation,
   requestAdaptiveQuestion,
   requestSparkyReply,
+  setStudyApiStudentId,
 } from './services/studyApi';
 import {
   auth,
+  buildSafeNickname,
+  clearCloudCache,
   deleteFlaggedQuestionCloud,
   deleteMissedQuestionCloud,
   deleteWorksheetQuizCloud,
+  fetchSharedQuestionBank,
+  flagSharedQuestionCloud,
   loadCloudBundle,
   saveFlaggedQuestionCloud,
   saveMissedQuestionCloud,
   saveParentPinCloud,
+  saveSharedQuestionCloud,
   saveUserProgressCloud,
   saveWorksheetQuizCloud,
   signInWithGoogle,
   signOutAccount,
+  syncLeaderboardEntryCloud,
   testConnection,
 } from './lib/firebase';
+import type { SharedQuestionRecord } from './lib/firebase';
 import ScratchpadCanvas from './components/ScratchpadCanvas';
 import QuestionVisual from './components/QuestionVisual';
 import FractionLab from './components/FractionLab';
+import StoryPassageCard from './components/StoryPassageCard';
+import OrderStepsCard from './components/OrderStepsCard';
+import PlantLab from './components/PlantLab';
 import ConceptLessonCard from './components/ConceptLessonCard';
 import SkillTreeModal from './components/SkillTreeModal';
 import DailyPlanDrawer from './components/DailyPlanDrawer';
 import DiagnosticModal from './components/DiagnosticModal';
 import RewardMiniGame from './components/RewardMiniGame';
 import ParentModeModal from './components/ParentModeModal';
+import LeaderboardModal from './components/LeaderboardModal';
 import SparkyHintCoach, { SparkyAvatar } from './components/SparkyHintCoach';
+
+const ALL_PATHWAY_NODES: PathwayNode[] = [
+  ...FRACTIONS_PATHWAY_NODES,
+  ...ENGLISH_PATHWAY_NODES,
+  ...SCIENCE_PATHWAY_NODES,
+];
+
+const ALL_PATHWAY_QUESTIONS: QuizQuestion[] = [
+  ...FRACTIONS_PATHWAY_QUESTIONS,
+  ...ENGLISH_PATHWAY_QUESTIONS,
+  ...SCIENCE_PATHWAY_QUESTIONS,
+];
 
 export default function App() {
   const [appState, setAppState] = useState<AppState>(() => loadAppState());
@@ -91,6 +127,10 @@ export default function App() {
   const [syncMessage, setSyncMessage] = useState('');
   const hasHydratedCloudRef = useRef(false);
   const syncTimerRef = useRef<number | null>(null);
+  const lastSyncedDigestRef = useRef('');
+  const activeUidRef = useRef<string | null>(null);
+  const userRef = useRef<User | null>(null);
+  const pendingSaveStateRef = useRef<AppState | null>(null);
 
   // Active study session
   const [activeSubject, setActiveSubject] = useState<SubjectId>('math');
@@ -114,13 +154,21 @@ export default function App() {
   const [shortExplainDraft, setShortExplainDraft] = useState('');
   const [shortExplainEval, setShortExplainEval] = useState<ExplainResult | null>(null);
   const [checkingShortExplain, setCheckingShortExplain] = useState(false);
+  const [selectedEvidenceIdx, setSelectedEvidenceIdx] = useState<number | null>(null);
+  const [selectedEvidenceRowId, setSelectedEvidenceRowId] = useState<string | null>(null);
+  const [orderIds, setOrderIds] = useState<string[]>([]);
+  const [rubricDraft, setRubricDraft] = useState('');
+  const [rubricEval, setRubricEval] = useState<RubricCheckResult | null>(null);
+  const [labPredictionIdx, setLabPredictionIdx] = useState<number | null>(null);
+  const [labSimDone, setLabSimDone] = useState(false);
 
   const [submitted, setSubmitted] = useState(false);
   const [isCorrect, setIsCorrect] = useState(false);
   const [lastSubmittedDisplay, setLastSubmittedDisplay] = useState('');
 
-  // Sparky Blocky Bot Hint Coach (4-rung ladder)
+  // Sparky Interactive Robot & Optional Scratchpad
   const [sparkyOpen, setSparkyOpen] = useState(false);
+  const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const [sparkyMood, setSparkyMood] = useState<SparkyMood>('idle');
   const [sparkyMessages, setSparkyMessages] = useState<SparkyMessage[]>([]);
   const [sparkyWalkthroughSteps, setSparkyWalkthroughSteps] = useState<string[]>([]);
@@ -153,6 +201,10 @@ export default function App() {
   const [showDiagnostic, setShowDiagnostic] = useState(false);
   const [showMiniGame, setShowMiniGame] = useState(false);
   const [showParentModal, setShowParentModal] = useState(false);
+  const [showLeaderboard, setShowLeaderboard] = useState(false);
+  const [guestXpAvailable, setGuestXpAvailable] = useState(0);
+  const [sharedQuestions, setSharedQuestions] = useState<SharedQuestionRecord[]>([]);
+  const sharedQuestionsRef = useRef<SharedQuestionRecord[]>([]);
 
   const recentQuestionsRef = useRef<string[]>([]);
   const prefetchQueueRef = useRef<Record<string, QuizQuestion>>({});
@@ -161,28 +213,92 @@ export default function App() {
   const gameUnlockTimerRef = useRef<number | null>(null);
   const appStateRef = useRef(appState);
 
-  // Persist locally on change
+  const computeSyncDigest = useCallback((s: AppState) => {
+    const masterySig = Object.entries(s.skillMastery)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${k}:${v.smartScore}:${v.attempts}:${v.correct}:${v.retentionStage ?? 0}`)
+      .join('|');
+    return [
+      s.xp,
+      s.totalAnswered,
+      s.totalCorrect,
+      s.streakToGame,
+      s.consecutiveCorrect,
+      s.consecutiveWrong,
+      s.dailyGoal,
+      s.dailyAnswered,
+      s.dailyDate,
+      s.dayStreak,
+      s.soundEnabled ? 1 : 0,
+      s.highScores.numberBlaster,
+      s.highScores.patternDash,
+      s.studentNickname ?? '',
+      s.leaderboardAvatarId ?? 'sparky_gold',
+      s.leaderboardVisible === false ? 0 : 1,
+      masterySig,
+    ].join('#');
+  }, []);
+
+  // Persist locally strictly scoped per signed-in UID (zero cross-account bleed!)
   useEffect(() => {
     appStateRef.current = appState;
-    saveAppState(appState);
-  }, [appState]);
+    userRef.current = user;
+    saveAppState(appState, user?.uid ?? null);
+  }, [appState, user]);
 
-  // Debounced cloud progress write when signed in (quota-safe: >= 1.8s debounce)
-  const scheduleCloudProgressSave = useCallback((nextState: AppState, currentUser: User | null) => {
-    if (!currentUser || !hasHydratedCloudRef.current) return;
+  // Flush any pending save for the outgoing account before switching/signing out
+  const flushCloudProgressSave = useCallback(async () => {
     if (syncTimerRef.current !== null) {
       window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
     }
-    syncTimerRef.current = window.setTimeout(() => {
-      saveUserProgressCloud(
-        currentUser.uid,
-        nextState,
-        currentUser.displayName || 'Student'
-      ).catch(() => {
-        // Error logged structurally inside firebase.ts
-      });
-    }, 1800);
-  }, []);
+    const currentUser = userRef.current;
+    const stateToSave = pendingSaveStateRef.current;
+    pendingSaveStateRef.current = null;
+    if (!currentUser || !stateToSave || !hasHydratedCloudRef.current) return;
+    const digest = computeSyncDigest(stateToSave);
+    if (digest === lastSyncedDigestRef.current) return;
+    lastSyncedDigestRef.current = digest;
+    const fallbackName = currentUser.displayName || 'Student';
+    try {
+      await Promise.all([
+        saveUserProgressCloud(currentUser.uid, stateToSave, fallbackName),
+        syncLeaderboardEntryCloud(currentUser.uid, stateToSave, fallbackName),
+      ]);
+    } catch {
+      // Logged inside firebase.ts
+    }
+  }, [computeSyncDigest]);
+
+  // Debounced, digest-deduped cloud progress + leaderboard write (quota-safe: >= 2.5s debounce)
+  const scheduleCloudProgressSave = useCallback(
+    (nextState: AppState, currentUser: User | null) => {
+      if (!currentUser || !hasHydratedCloudRef.current) return;
+      const digest = computeSyncDigest(nextState);
+      if (digest === lastSyncedDigestRef.current) return;
+      pendingSaveStateRef.current = nextState;
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+      }
+      syncTimerRef.current = window.setTimeout(() => {
+        syncTimerRef.current = null;
+        pendingSaveStateRef.current = null;
+        if (activeUidRef.current !== currentUser.uid) return;
+        const latestDigest = computeSyncDigest(nextState);
+        if (latestDigest === lastSyncedDigestRef.current) return;
+        lastSyncedDigestRef.current = latestDigest;
+        const fallbackName = currentUser.displayName || 'Student';
+        Promise.all([
+          saveUserProgressCloud(currentUser.uid, nextState, fallbackName),
+          syncLeaderboardEntryCloud(currentUser.uid, nextState, fallbackName),
+        ]).catch(() => {
+          // Allow retry on next state change
+          lastSyncedDigestRef.current = '';
+        });
+      }, 2500);
+    },
+    [computeSyncDigest]
+  );
 
   const updateState = useCallback(
     (updater: (prev: AppState) => AppState) => {
@@ -195,51 +311,130 @@ export default function App() {
     [scheduleCloudProgressSave, user]
   );
 
-  // Startup connectivity probe + Auth subscription
+  // Startup connectivity probe + Multi-user Auth subscription
   useEffect(() => {
     testConnection();
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
+      // Flush or cancel outgoing user's pending writes BEFORE switching activeUid
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+      pendingSaveStateRef.current = null;
+      hasHydratedCloudRef.current = false;
+      lastSyncedDigestRef.current = '';
+      clearCloudCache();
+
+      const nextUid = nextUser?.uid ?? null;
+      activeUidRef.current = nextUid;
+      userRef.current = nextUser;
+      setStudyApiStudentId(nextUid);
       setUser(nextUser);
+
       if (!nextUser) {
-        hasHydratedCloudRef.current = false;
+        const guestState = loadAppState(null);
+        setGuestXpAvailable(guestState.xp);
+        setAppState(guestState);
+        setSharedQuestions([]);
+        sharedQuestionsRef.current = [];
+        setSyncMessage('');
         return;
       }
+
+      // Check whether Guest Mode has progress available to optionally import
+      const guestState = loadAppState(null);
+      setGuestXpAvailable(guestState.xp);
+
+      // Immediately isolate UI state to this exact user's local cache while cloud loads
+      const userLocal = loadAppState(nextUser.uid);
+      setAppState(userLocal);
       setSyncBusy(true);
-      setSyncMessage('Syncing cloud progress...');
+      setSyncMessage(`Syncing ${buildSafeNickname(userLocal.studentNickname, nextUser.displayName)}’s progress...`);
+
       try {
         const bundle = await loadCloudBundle(nextUser.uid);
+        // Guard against rapid account switch while network request was in flight
+        if (activeUidRef.current !== nextUser.uid) return;
+
+        const today = getTodayIso();
         if (bundle.progress) {
-          setAppState((prev) => ({
-            ...prev,
+          const merged: AppState = {
+            ...structuredClone(DEFAULT_STATE),
+            ...userLocal,
             ...bundle.progress,
-            dailyDate: getTodayIso(),
+            dailyDate: today,
             dailyAnswered:
-              bundle.progress?.dailyDate === getTodayIso()
-                ? bundle.progress.dailyAnswered ?? prev.dailyAnswered
+              bundle.progress.dailyDate === today
+                ? bundle.progress.dailyAnswered ?? 0
                 : 0,
+            difficultyBySubject: {
+              ...DEFAULT_STATE.difficultyBySubject,
+              ...(bundle.progress.difficultyBySubject ?? userLocal.difficultyBySubject),
+            },
+            highScores: {
+              ...DEFAULT_STATE.highScores,
+              ...(bundle.progress.highScores ?? userLocal.highScores),
+            },
             customQuizzes: bundle.quizzes,
             missedQuestions: bundle.missed,
             flaggedQuestions: bundle.flagged,
-          }));
-          setSyncMessage('Synced from your Google account.');
+          };
+          setAppState(merged);
+          saveAppState(merged, nextUser.uid);
+          lastSyncedDigestRef.current = computeSyncDigest(merged);
+          // Ensure leaderboard doc exists once per session if student has opted in
+          syncLeaderboardEntryCloud(nextUser.uid, merged, nextUser.displayName || 'Student').catch(() => {});
+          setSyncMessage('Synced with Google account.');
         } else {
-          // First-time cloud user: seed cloud doc with current local progress
+          // Brand-new Google account: start fresh from userLocal (NEVER inherit another user's/guest's XP!)
+          const freshState: AppState = {
+            ...userLocal,
+            studentNickname:
+              userLocal.studentNickname || buildSafeNickname(undefined, nextUser.displayName),
+          };
+          setAppState(freshState);
+          saveAppState(freshState, nextUser.uid);
           await saveUserProgressCloud(
             nextUser.uid,
-            appStateRef.current,
+            freshState,
             nextUser.displayName || 'Student'
           );
-          setSyncMessage('Cloud backup created and synced.');
+          await syncLeaderboardEntryCloud(
+            nextUser.uid,
+            freshState,
+            nextUser.displayName || 'Student'
+          );
+          lastSyncedDigestRef.current = computeSyncDigest(freshState);
+          setSyncMessage('New student profile created in the cloud!');
         }
         hasHydratedCloudRef.current = true;
+        // Load shared reusable Question Bank once per session (5-min cache; zero Gemini cost!)
+        fetchSharedQuestionBank(false)
+          .then((list) => {
+            if (activeUidRef.current !== nextUser.uid) return;
+            sharedQuestionsRef.current = list;
+            setSharedQuestions(list);
+          })
+          .catch(() => {
+            // Optional shared cache; built-in bank always works offline
+          });
       } catch {
-        setSyncMessage('Could not sync right now. Local progress is still safe.');
+        setSyncMessage('Offline mode — this account’s progress is saved locally.');
       } finally {
-        setSyncBusy(false);
+        if (activeUidRef.current === nextUser.uid) {
+          setSyncBusy(false);
+        }
       }
     });
+
+    const handleBeforeUnload = () => {
+      flushCloudProgressSave();
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+
     return () => {
       unsub();
+      window.removeEventListener('beforeunload', handleBeforeUnload);
       if (syncTimerRef.current !== null) window.clearTimeout(syncTimerRef.current);
       if (gameUnlockTimerRef.current !== null) window.clearTimeout(gameUnlockTimerRef.current);
       prefetchAbortRef.current?.abort();
@@ -247,7 +442,7 @@ export default function App() {
         window.speechSynthesis.cancel();
       }
     };
-  }, []);
+  }, [computeSyncDigest, flushCloudProgressSave]);
 
   const stopSpeaking = useCallback(() => {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -285,13 +480,13 @@ export default function App() {
       const enrichOn = appStateRef.current.enrichmentEnabled?.[subject] ?? true;
 
       if (focusNodeId) {
-        const nodePool = FRACTIONS_PATHWAY_QUESTIONS.filter(
+        const nodePool = ALL_PATHWAY_QUESTIONS.filter(
           (q) => q.nodeId === focusNodeId && (enrichOn || !q.enrichmentTag)
         );
         const safePool =
           nodePool.length > 0
             ? nodePool
-            : FRACTIONS_PATHWAY_QUESTIONS.filter((q) => q.nodeId === focusNodeId);
+            : ALL_PATHWAY_QUESTIONS.filter((q) => q.nodeId === focusNodeId);
         let candidates = safePool.filter(
           (q) =>
             q.difficulty === difficulty &&
@@ -306,10 +501,13 @@ export default function App() {
         return candidates[Math.floor(Math.random() * candidates.length)];
       }
 
-      const combinedPool =
-        subject === 'math'
-          ? [...FALLBACK_QUESTIONS.filter((q) => q.subject === 'math'), ...FRACTIONS_PATHWAY_QUESTIONS]
-          : FALLBACK_QUESTIONS.filter((q) => q.subject === subject);
+      const pathwayExtras = ALL_PATHWAY_QUESTIONS.filter((q) => q.subject === subject);
+      const sharedExtras = sharedQuestionsRef.current.filter((q) => q.subject === subject);
+      const combinedPool = [
+        ...FALLBACK_QUESTIONS.filter((q) => q.subject === subject),
+        ...pathwayExtras,
+        ...sharedExtras,
+      ];
       const pool = combinedPool.filter((q) => enrichOn || !q.enrichmentTag);
       const basePool = pool.length > 0 ? pool : combinedPool;
 
@@ -414,6 +612,13 @@ export default function App() {
     setShortExplainDraft('');
     setShortExplainEval(null);
     setCheckingShortExplain(false);
+    setSelectedEvidenceIdx(null);
+    setSelectedEvidenceRowId(null);
+    setOrderIds([]);
+    setRubricDraft('');
+    setRubricEval(null);
+    setLabPredictionIdx(null);
+    setLabSimDone(false);
     setSubmitted(false);
     setIsCorrect(false);
     setLastSubmittedDisplay('');
@@ -542,6 +747,13 @@ export default function App() {
     ]
   );
 
+  // Initialize order_steps cards whenever a new ordering question appears
+  useEffect(() => {
+    if (currentQuestion?.answerMode === 'order_steps' && currentQuestion.orderItems) {
+      setOrderIds(currentQuestion.orderItems.map((item) => item.id));
+    }
+  }, [currentQuestion?.id, currentQuestion?.answerMode, currentQuestion?.orderItems]);
+
   // Instant initial load + daily plan initialization + check server Gemini status
   useEffect(() => {
     const today = getTodayIso();
@@ -550,7 +762,9 @@ export default function App() {
         today,
         FRACTIONS_PATHWAY_NODES,
         appStateRef.current.skillMastery,
-        appStateRef.current.parentUnlockedNodes
+        appStateRef.current.parentUnlockedNodes,
+        ENGLISH_PATHWAY_NODES,
+        SCIENCE_PATHWAY_NODES
       );
       setAppState((prev) => ({ ...prev, dailyPlan: freshPlan }));
     }
@@ -587,8 +801,14 @@ export default function App() {
 
   const handleSelectPathwayNode = useCallback(
     (node: PathwayNode, startWithLesson: boolean) => {
-      setActiveSubject('math');
-      setActiveSkillId('math-fractions');
+      const defaultSkill =
+        node.subject === 'english'
+          ? 'eng-comp'
+          : node.subject === 'evs'
+            ? 'evs-plants'
+            : 'math-fractions';
+      setActiveSubject(node.subject);
+      setActiveSkillId(defaultSkill);
       setActiveNodeId(node.id);
       setTopicFocus(`${node.code} · ${node.title}`);
       setAdaptiveNotice('');
@@ -599,9 +819,9 @@ export default function App() {
         setShowingLessonNodeId(node.id);
       } else {
         loadQuestion({
-          subject: 'math',
-          difficulty: appStateRef.current.difficultyBySubject.math ?? 1,
-          skillId: 'math-fractions',
+          subject: node.subject,
+          difficulty: appStateRef.current.difficultyBySubject[node.subject] ?? 1,
+          skillId: defaultSkill,
           nodeId: node.id,
           focusTopic: `${node.code} · ${node.title}`,
           incrementCounter: false,
@@ -615,7 +835,7 @@ export default function App() {
   const handleStartDailyItem = useCallback(
     (item: DailyPlanItem) => {
       if (item.targetId) {
-        const node = FRACTIONS_PATHWAY_NODES.find((n) => n.id === item.targetId);
+        const node = ALL_PATHWAY_NODES.find((n) => n.id === item.targetId);
         if (node) {
           const lessonDone = Boolean(appStateRef.current.skillMastery[node.id]?.lessonCompleted);
           handleSelectPathwayNode(node, item.type !== 'review' && !lessonDone);
@@ -738,6 +958,7 @@ export default function App() {
     async (mode: SparkyChatMode, userMessage?: string) => {
       if (!currentQuestion || sparkyLoading) return;
       setSparkyOpen(true);
+      setScratchpadOpen(false);
       playSound('hint', appStateRef.current.soundEnabled);
 
       const historySnapshot = sparkyMessages
@@ -870,6 +1091,14 @@ export default function App() {
 
   const handleRequestHint = useCallback(() => {
     if (!currentQuestion || sparkyLoading || showingLessonNodeId) return;
+    if (scratchpadOpen) {
+      setScratchpadOpen(false);
+      setSparkyOpen(true);
+      if (sparkyMessages.length === 0) {
+        handleSparkyMode(submitted ? 'walkthrough' : 'clue');
+      }
+      return;
+    }
     if (!sparkyOpen) {
       setSparkyOpen(true);
       if (sparkyMessages.length === 0) {
@@ -897,6 +1126,7 @@ export default function App() {
     sparkyHasStrategy,
     sparkyLoading,
     sparkyMessages.length,
+    scratchpadOpen,
     sparkyOpen,
     sparkyRevealedSteps,
     sparkyWalkthroughSteps.length,
@@ -978,6 +1208,29 @@ export default function App() {
         playSound('wrong', prev.soundEnabled);
       }
 
+      // Save verified, correctly answered Gemini MCQs into the shared DB for reuse across all accounts
+      if (
+        correct &&
+        currentQuestion.source === 'gemini' &&
+        userRef.current &&
+        currentQuestion.subject !== 'custom' &&
+        Array.isArray(currentQuestion.options) &&
+        currentQuestion.options.length === 4
+      ) {
+        saveSharedQuestionCloud(userRef.current.uid, currentQuestion)
+          .then((res) => {
+            if (res.saved && userRef.current) {
+              fetchSharedQuestionBank(true)
+                .then((list) => {
+                  sharedQuestionsRef.current = list;
+                  setSharedQuestions(list);
+                })
+                .catch(() => {});
+            }
+          })
+          .catch(() => {});
+      }
+
       const today = getTodayIso();
       const prevDaily = prev.dailyDate === today ? prev.dailyAnswered : 0;
       const nextDaily = prevDaily + 1;
@@ -1022,7 +1275,7 @@ export default function App() {
       // Update pathway node mastery + Leitner spaced retention scheduling (+2d -> +4d -> +7d)
       const targetNodeId = currentQuestion.nodeId || activeNodeId;
       if (targetNodeId) {
-        const nodeObj = FRACTIONS_PATHWAY_NODES.find((n) => n.id === targetNodeId);
+        const nodeObj = ALL_PATHWAY_NODES.find((n) => n.id === targetNodeId);
         const prevNode = prev.skillMastery[targetNodeId] ?? {
           smartScore: 0,
           attempts: 0,
@@ -1207,6 +1460,82 @@ export default function App() {
       return;
     }
 
+    if (mode === 'evidence_pick') {
+      if (currentQuestion.evidenceRows && currentQuestion.correctEvidenceRowId) {
+        if (!selectedEvidenceRowId) {
+          setNudgeMessage('Tap one table row as your evidence first.');
+          return;
+        }
+        const ok = selectedEvidenceRowId === currentQuestion.correctEvidenceRowId;
+        const targetRow = currentQuestion.evidenceRows.find(
+          (r) => r.id === currentQuestion.correctEvidenceRowId
+        );
+        finalizeSubmission(ok, targetRow ? `${targetRow.plantLabel}: ${targetRow.statusTag}` : '');
+        return;
+      }
+      if (selectedEvidenceIdx === null) {
+        setNudgeMessage('Tap a sentence inside the story as your proof first.');
+        return;
+      }
+      const ok = selectedEvidenceIdx === (currentQuestion.evidenceSentenceIndex ?? -1);
+      finalizeSubmission(
+        ok,
+        `Sentence ${(currentQuestion.evidenceSentenceIndex ?? 0) + 1}`
+      );
+      return;
+    }
+
+    if (mode === 'order_steps') {
+      const ok = checkOrderSteps(orderIds, currentQuestion.correctOrder ?? []);
+      finalizeSubmission(ok, 'Correct order shown in green above.');
+      return;
+    }
+
+    if (mode === 'predict_observe') {
+      if (labPredictionIdx === null) {
+        setNudgeMessage('Pick a prediction in Step 1 first (guesses are never punished!).');
+        return;
+      }
+      if (!labSimDone) {
+        setNudgeMessage('Click Run 5-Day Simulation in Step 2 to observe what happens!');
+        return;
+      }
+      const ok = labPredictionIdx === (currentQuestion.plantLab?.correctPredictionIndex ?? 0);
+      finalizeSubmission(
+        ok,
+        currentQuestion.plantLab?.predictionOptions[
+          currentQuestion.plantLab.correctPredictionIndex
+        ] ?? currentQuestion.workedExample
+      );
+      return;
+    }
+
+    if (mode === 'rubric_write') {
+      if (!rubricDraft.trim()) {
+        setNudgeMessage('Write a sentence or two before checking your 3-star rubric.');
+        return;
+      }
+      if (currentQuestion.rubric) {
+        const result = evaluateRubricWrite(rubricDraft, currentQuestion.rubric);
+        setRubricEval(result);
+        // Save up to 3 recent writing samples locally for Parent Mode celebration
+        const sample = {
+          id: `ws-${Date.now()}`,
+          nodeId: currentQuestion.nodeId || activeNodeId || 'general',
+          prompt: currentQuestion.question,
+          response: rubricDraft.trim().slice(0, 420),
+          score: result.score,
+          createdAt: new Date().toISOString(),
+        };
+        updateState((prev) => ({
+          ...prev,
+          recentWritingSamples: [sample, ...(prev.recentWritingSamples ?? [])].slice(0, 3),
+        }));
+        finalizeSubmission(result.passed, currentQuestion.rubric.encouragingModel);
+        return;
+      }
+    }
+
     if (mode === 'short_explain') {
       if (!shortExplainDraft.trim()) {
         setNudgeMessage('Write one short sentence explaining your thinking first.');
@@ -1221,7 +1550,11 @@ export default function App() {
             lower.includes('half') ||
             lower.includes('multiply') ||
             lower.includes('size') ||
-            lower.includes('2/6'));
+            lower.includes('2/6') ||
+            lower.includes('because') ||
+            lower.includes('food') ||
+            lower.includes('oxygen') ||
+            lower.includes('safe'));
         setShortExplainEval({
           strongReasoning: looksThoughtful,
           bonusXp: looksThoughtful ? 10 : 0,
@@ -1253,17 +1586,25 @@ export default function App() {
       }
     }
   }, [
+    activeNodeId,
     currentQuestion,
     finalizeSubmission,
     fracDenDraft,
     fracNumDraft,
     geminiAvailable,
+    labPredictionIdx,
+    labSimDone,
     numericDraft,
+    orderIds,
+    rubricDraft,
+    selectedEvidenceIdx,
+    selectedEvidenceRowId,
     selectedOption,
     shadedValue,
     shortExplainDraft,
     showingLessonNodeId,
     submitted,
+    updateState,
   ]);
 
   const handleNext = useCallback(() => {
@@ -1319,6 +1660,9 @@ export default function App() {
     }));
     if (user) {
       saveFlaggedQuestionCloud(user.uid, entry).catch(() => {});
+      if (currentQuestion.id.startsWith('sq_')) {
+        flagSharedQuestionCloud(currentQuestion.id).catch(() => {});
+      }
     }
     setReportedIds((prev) => [...prev, currentQuestion.id]);
     setShowReportForm(false);
@@ -1330,18 +1674,26 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (showReportForm) setShowReportForm(false);
+        else if (scratchpadOpen) setScratchpadOpen(false);
         else if (sparkyOpen) setSparkyOpen(false);
         else if (showDailyPlan) setShowDailyPlan(false);
         else if (showDiagnostic) setShowDiagnostic(false);
         else if (showSkillTree) setShowSkillTree(false);
+        else if (showLeaderboard) setShowLeaderboard(false);
         else if (showParentModal) setShowParentModal(false);
         return;
       }
-      if (showMiniGame || showParentModal || showSkillTree || showDailyPlan || showDiagnostic || showingLessonNodeId) return;
+      if (showMiniGame || showParentModal || showLeaderboard || showSkillTree || showDailyPlan || showDiagnostic || showingLessonNodeId) return;
 
       const tag = document.activeElement?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea') {
-        if (e.key === 'Enter' && !submitted && tag === 'input' && currentQuestion?.answerMode !== 'short_explain') {
+        if (
+          e.key === 'Enter' &&
+          !submitted &&
+          tag === 'input' &&
+          currentQuestion?.answerMode !== 'short_explain' &&
+          currentQuestion?.answerMode !== 'rubric_write'
+        ) {
           e.preventDefault();
           handleSubmit();
         }
@@ -1379,11 +1731,13 @@ export default function App() {
     handleSubmit,
     showDailyPlan,
     showDiagnostic,
+    showLeaderboard,
     showMiniGame,
     showParentModal,
     showReportForm,
     showSkillTree,
     showingLessonNodeId,
+    scratchpadOpen,
     sparkyOpen,
     submitted,
   ]);
@@ -1424,15 +1778,17 @@ export default function App() {
           todayIso,
           FRACTIONS_PATHWAY_NODES,
           appState.skillMastery,
-          appState.parentUnlockedNodes
+          appState.parentUnlockedNodes,
+          ENGLISH_PATHWAY_NODES,
+          SCIENCE_PATHWAY_NODES
         );
   const dailyDoneCount = dailyPlanObj.items.filter((i) => i.completed).length;
   const hasDueReview = dailyPlanObj.items.some((i) => i.type === 'review' && !i.completed);
   const lessonNode = showingLessonNodeId
-    ? FRACTIONS_PATHWAY_NODES.find((n) => n.id === showingLessonNodeId) ?? null
+    ? ALL_PATHWAY_NODES.find((n) => n.id === showingLessonNodeId) ?? null
     : null;
   const activePathwayNode = activeNodeId
-    ? FRACTIONS_PATHWAY_NODES.find((n) => n.id === activeNodeId) ?? null
+    ? ALL_PATHWAY_NODES.find((n) => n.id === activeNodeId) ?? null
     : null;
 
   return (
@@ -1481,14 +1837,26 @@ export default function App() {
             )}
           </nav>
 
-          <button
-            type="button"
-            onClick={() => setShowParentModal(true)}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
-          >
-            <Lock className="w-3.5 h-3.5" />
-            Parent Mode
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowLeaderboard(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+            >
+              <Trophy className="w-3.5 h-3.5 text-amber-600" />
+              {user
+                ? buildSafeNickname(appState.studentNickname, user.displayName)
+                : 'Friends & Login'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowParentModal(true)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              Parent Mode
+            </button>
+          </div>
         </div>
       </header>
 
@@ -1569,6 +1937,19 @@ export default function App() {
                 {appState.streakToGame}/5
               </span>
             </div>
+            <button
+              type="button"
+              onClick={() => setScratchpadOpen((v) => !v)}
+              aria-pressed={scratchpadOpen}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                scratchpadOpen
+                  ? 'bg-slate-900 border-slate-900 text-white'
+                  : 'bg-white border-slate-200 hover:border-slate-400 text-slate-700'
+              }`}
+            >
+              <PenLine className="w-3.5 h-3.5" />
+              {scratchpadOpen ? 'Hide Scratchpad' : 'Scratchpad'}
+            </button>
             <button
               type="button"
               onClick={() => updateState((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }))}
@@ -1751,6 +2132,18 @@ export default function App() {
                         </div>
                       )}
 
+                      {currentQuestion.passageId &&
+                        STORY_PASSAGE_MAP[currentQuestion.passageId] &&
+                        !(
+                          currentQuestion.answerMode === 'evidence_pick' &&
+                          !currentQuestion.evidenceRows
+                        ) && (
+                          <StoryPassageCard
+                            passage={STORY_PASSAGE_MAP[currentQuestion.passageId]}
+                            compact
+                          />
+                        )}
+
                       {currentQuestion.passage && (
                         <div className="mb-5 p-4 rounded-xl bg-slate-50 border border-slate-200 text-slate-800 text-base leading-relaxed max-w-[68ch]">
                           {currentQuestion.passage}
@@ -1888,6 +2281,173 @@ export default function App() {
                             })}
                           </div>
                         </div>
+                      ) : currentQuestion.answerMode === 'evidence_pick' &&
+                        currentQuestion.evidenceRows ? (
+                        <div className="mb-6 space-y-2.5">
+                          <div className="overflow-x-auto rounded-xl border border-slate-200">
+                            <table className="w-full text-xs text-left border-collapse">
+                              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                                <tr>
+                                  <th className="py-2 px-3 font-semibold">Pot</th>
+                                  <th className="py-2 px-3 font-semibold">Conditions</th>
+                                  <th className="py-2 px-3 font-semibold">Leaf Observation</th>
+                                  <th className="py-2 px-3 font-semibold">O₂ Bubbles</th>
+                                  <th className="py-2 px-3 font-semibold">Status</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-200">
+                                {currentQuestion.evidenceRows.map((row) => {
+                                  const picked = selectedEvidenceRowId === row.id;
+                                  const rightRow = submitted && row.id === currentQuestion.correctEvidenceRowId;
+                                  const wrongRow =
+                                    submitted && picked && row.id !== currentQuestion.correctEvidenceRowId;
+                                  return (
+                                    <tr
+                                      key={row.id}
+                                      tabIndex={submitted ? -1 : 0}
+                                      aria-selected={picked}
+                                      onClick={() => {
+                                        if (submitted) return;
+                                        setSelectedEvidenceRowId(row.id);
+                                        setNudgeMessage('');
+                                        playSound('select', appState.soundEnabled);
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (submitted) return;
+                                        if (e.key === 'Enter' || e.key === ' ') {
+                                          e.preventDefault();
+                                          setSelectedEvidenceRowId(row.id);
+                                          setNudgeMessage('');
+                                          playSound('select', appState.soundEnabled);
+                                        }
+                                      }}
+                                      className={`cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600 transition-colors ${
+                                        rightRow
+                                          ? 'bg-emerald-50 text-emerald-950'
+                                          : wrongRow
+                                            ? 'bg-rose-50 text-rose-950'
+                                            : picked
+                                              ? 'bg-blue-50 text-blue-950 ring-1 ring-inset ring-blue-600'
+                                              : 'bg-white hover:bg-slate-50 text-slate-800'
+                                      }`}
+                                    >
+                                      <td className="py-3 px-3 font-bold">{row.plantLabel}</td>
+                                      <td className="py-3 px-3">{row.conditions}</td>
+                                      <td className="py-3 px-3">{row.leafState}</td>
+                                      <td className="py-3 px-3">{row.oxygenBubbles}</td>
+                                      <td className="py-3 px-3 font-mono font-bold">
+                                        {row.isHealthy ? '● ' : '▲ '}
+                                        {row.statusTag}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                          <p className="text-[11px] text-slate-500">
+                            Click the row above that matches the question&apos;s evidence.
+                          </p>
+                        </div>
+                      ) : currentQuestion.answerMode === 'evidence_pick' &&
+                        currentQuestion.passageId &&
+                        STORY_PASSAGE_MAP[currentQuestion.passageId] ? (
+                        <StoryPassageCard
+                          passage={STORY_PASSAGE_MAP[currentQuestion.passageId]}
+                          selectable
+                          submitted={submitted}
+                          selectedIndex={selectedEvidenceIdx}
+                          correctIndex={currentQuestion.evidenceSentenceIndex ?? null}
+                          onSelectSentence={(idx) => {
+                            setSelectedEvidenceIdx(idx);
+                            setNudgeMessage('');
+                            playSound('select', appState.soundEnabled);
+                          }}
+                        />
+                      ) : currentQuestion.answerMode === 'order_steps' &&
+                        currentQuestion.orderItems ? (
+                        <OrderStepsCard
+                          items={currentQuestion.orderItems}
+                          orderIds={orderIds}
+                          correctOrder={currentQuestion.correctOrder}
+                          submitted={submitted}
+                          disabled={submitted}
+                          onChangeOrder={(next) => {
+                            setOrderIds(next);
+                            setNudgeMessage('');
+                          }}
+                        />
+                      ) : currentQuestion.answerMode === 'predict_observe' &&
+                        currentQuestion.plantLab ? (
+                        <PlantLab
+                          scenario={currentQuestion.plantLab}
+                          interactive
+                          disabled={submitted}
+                          predictionIndex={labPredictionIdx}
+                          simulationDone={labSimDone}
+                          onSelectPrediction={(idx) => {
+                            setLabPredictionIdx(idx);
+                            setNudgeMessage('');
+                            playSound('select', appState.soundEnabled);
+                          }}
+                          onSimulationComplete={() => {
+                            setLabSimDone(true);
+                            setNudgeMessage('');
+                          }}
+                        />
+                      ) : currentQuestion.answerMode === 'rubric_write' ? (
+                        <div className="mb-6 space-y-3">
+                          <textarea
+                            rows={3}
+                            disabled={submitted}
+                            value={rubricDraft}
+                            onChange={(e) => {
+                              setRubricDraft(e.target.value);
+                              setNudgeMessage('');
+                            }}
+                            placeholder={
+                              currentQuestion.explainStarter ||
+                              'Write 1–3 clear sentences with a clue from the passage or lab...'
+                            }
+                            className="w-full px-4 py-3 rounded-xl bg-slate-50 border-2 border-slate-200 focus:bg-white focus:border-violet-600 text-sm text-slate-900 leading-relaxed focus:outline-none disabled:opacity-60"
+                          />
+                          {rubricEval && (
+                            <div
+                              aria-live="polite"
+                              className="p-4 rounded-xl bg-violet-50/70 border border-violet-200 space-y-2.5"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-sm font-bold text-violet-950">
+                                  {rubricEval.headline}
+                                </span>
+                                <span className="font-mono text-xs font-bold text-violet-800">
+                                  {rubricEval.score}/3 stars
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                {rubricEval.items.map((item) => (
+                                  <div
+                                    key={item.id}
+                                    className={`p-2.5 rounded-lg border text-xs ${
+                                      item.met
+                                        ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                                        : 'bg-amber-50 border-amber-200 text-amber-950'
+                                    }`}
+                                  >
+                                    <p className="font-bold">
+                                      {item.met ? '★ ' : '○ '}
+                                      {item.label}
+                                    </p>
+                                    <p className="mt-0.5 leading-snug">{item.note}</p>
+                                  </div>
+                                ))}
+                              </div>
+                              <p className="text-xs font-medium text-slate-700">
+                                {rubricEval.nextStep}
+                              </p>
+                            </div>
+                          )}
+                        </div>
                       ) : currentQuestion.answerMode === 'short_explain' ? (
                         <div className="mb-6 space-y-2.5">
                           <textarea
@@ -1972,21 +2532,21 @@ export default function App() {
                   )
                 )}
 
-                {sparkyMessages.length > 0 && !sparkyOpen && (
+                {scratchpadOpen && (
                   <button
                     type="button"
-                    onClick={() => setSparkyOpen(true)}
-                    className="mb-4 w-full text-left p-3.5 rounded-xl bg-sky-50 hover:bg-sky-100/80 border border-sky-200 flex items-center gap-3 transition-colors animate-settle"
+                    onClick={() => setScratchpadOpen(false)}
+                    className="mb-4 w-full text-left p-3 rounded-xl bg-sky-50 hover:bg-sky-100/80 border border-sky-200 flex items-center gap-3 transition-colors animate-settle"
                   >
-                    <SparkyAvatar mood={sparkyMood} sizeClass="w-10 h-10" alt="Sparky" />
+                    <SparkyAvatar mood={sparkyMood} sizeClass="w-9 h-9" alt="Sparky" />
                     <div className="min-w-0 flex-1">
-                      <p className="text-xs font-bold text-sky-800">Sparky · Study Bot</p>
-                      <p className="text-xs text-slate-700 truncate">
-                        {[...sparkyMessages].reverse().find((m) => m.role === 'sparky')?.text}
+                      <p className="text-xs font-bold text-sky-800">Sparky is waiting!</p>
+                      <p className="text-[11px] text-slate-700 truncate">
+                        Tap here to switch back from Scratchpad to animated hints and graphs.
                       </p>
                     </div>
                     <span className="text-xs font-semibold text-sky-700 whitespace-nowrap shrink-0">
-                      Open
+                      Show Sparky
                     </span>
                   </button>
                 )}
@@ -2104,11 +2664,13 @@ export default function App() {
                     <SparkyAvatar mood={sparkyLoading ? 'thinking' : sparkyMood} sizeClass="w-7 h-7" alt="Sparky" />
                     {sparkyLoading
                       ? 'Thinking...'
-                      : sparkyOpen
-                        ? 'Sparky Open'
+                      : scratchpadOpen
+                        ? 'Back to Sparky'
                         : submitted
-                          ? 'Explain with Sparky'
-                          : 'Ask Sparky'}
+                          ? 'Explain Visually'
+                          : sparkyMaxRung > 0 && sparkyMaxRung < 4
+                            ? 'Next Clue'
+                            : 'Sparky Clue'}
                     <kbd
                       className={`keycap ml-0.5 px-1.5 py-0.5 text-[11px] rounded border ${
                         sparkyOpen
@@ -2175,41 +2737,58 @@ export default function App() {
             </div>
           </section>
 
-          {/* RIGHT PANEL: Digital Scratchpad with Sparky Hint Coach Overlay */}
+          {/* RIGHT PANEL: Animated Sparky Robot & Visual Stage (Default) + Optional Scratchpad */}
           <section className="lg:col-span-5 relative flex flex-col min-h-0">
-            <div className="flex-1 min-h-0 flex flex-col">
-              <ScratchpadCanvas
-                questionLabel={`Q${questionCount}`}
-                currentQuestion={currentQuestion}
-                submitted={submitted}
-                geminiAvailable={geminiAvailable}
-              />
+            {/* Optional Scratchpad stays mounted while hidden so drawings are never lost */}
+            <div className={scratchpadOpen ? 'flex-1 min-h-0 flex flex-col gap-2' : 'hidden'}>
+              <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs shrink-0">
+                <span className="inline-flex items-center gap-1.5 font-semibold">
+                  <PenLine className="w-3.5 h-3.5 text-amber-300" />
+                  Optional Scratchpad
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setScratchpadOpen(false)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 font-semibold transition-colors"
+                >
+                  Back to Sparky
+                </button>
+              </div>
+              <div className="flex-1 min-h-0 flex flex-col">
+                <ScratchpadCanvas
+                  questionLabel={`Q${questionCount}`}
+                  currentQuestion={currentQuestion}
+                  submitted={submitted}
+                  geminiAvailable={geminiAvailable}
+                />
+              </div>
             </div>
 
-            {sparkyOpen && (
-              <div className="fixed inset-3 z-50 lg:absolute lg:inset-0 lg:z-20">
+            {!scratchpadOpen && (
+              <div className="flex-1 min-h-0 flex flex-col">
                 <SparkyHintCoach
+                  question={currentQuestion}
                   mood={sparkyMood}
                   messages={sparkyMessages}
                   walkthroughSteps={sparkyWalkthroughSteps}
                   revealedStepCount={sparkyRevealedSteps}
                   loading={sparkyLoading}
                   submitted={submitted}
+                  isCorrect={isCorrect}
                   selectedOptionIndex={selectedOption}
                   maxRungUsed={sparkyMaxRung}
                   hasUsedClue={sparkyHasClue}
                   hasUsedStrategy={sparkyHasStrategy}
                   hasUsedFirstStep={sparkyHasFirstStep}
                   isSpeaking={sparkySpeaking}
+                  soundEnabled={appState.soundEnabled}
                   onRequestMode={handleSparkyMode}
                   onRevealNextStep={() =>
                     setSparkyRevealedSteps((n) => Math.min(sparkyWalkthroughSteps.length, n + 1))
                   }
                   onToggleSpeakLatest={handleToggleSpeakSparky}
-                  onClose={() => {
-                    stopSpeaking();
-                    setSparkyOpen(false);
-                  }}
+                  onSpeakText={speakSparkyText}
+                  onOpenScratchpad={() => setScratchpadOpen(true)}
                 />
               </div>
             )}
@@ -2317,6 +2896,7 @@ export default function App() {
           syncBusy={syncBusy}
           syncMessage={syncMessage}
           onGoogleSignIn={async () => {
+            await flushCloudProgressSave();
             setSyncBusy(true);
             setSyncMessage('');
             try {
@@ -2329,8 +2909,9 @@ export default function App() {
             }
           }}
           onGoogleSignOut={async () => {
+            await flushCloudProgressSave();
             await signOutAccount();
-            setSyncMessage('Signed out. Local progress remains on this device.');
+            setSyncMessage('Signed out. Each student’s progress stays saved separately.');
           }}
           onClose={() => setShowParentModal(false)}
           onUpdateState={updateState}
@@ -2414,6 +2995,57 @@ export default function App() {
               saveParentPinCloud(user.uid, pin).catch(() => {});
             }
           }}
+          sharedBankCount={{
+            math: sharedQuestions.filter((q) => q.subject === 'math').length,
+            english: sharedQuestions.filter((q) => q.subject === 'english').length,
+            evs: sharedQuestions.filter((q) => q.subject === 'evs').length,
+            total: sharedQuestions.length,
+          }}
+          onRefreshSharedBank={async () => {
+            const list = await fetchSharedQuestionBank(true);
+            sharedQuestionsRef.current = list;
+            setSharedQuestions(list);
+          }}
+        />
+      )}
+
+      {/* Friends Leaderboard & Gmail Student Switcher Modal */}
+      {showLeaderboard && (
+        <LeaderboardModal
+          user={user}
+          appState={appState}
+          hasImportableGuestXp={guestXpAvailable}
+          onSignIn={async () => {
+            await flushCloudProgressSave();
+            await signInWithGoogle();
+          }}
+          onSignOut={async () => {
+            await flushCloudProgressSave();
+            await signOutAccount();
+          }}
+          onSaveProfile={({ nickname, avatarId, visible }) => {
+            updateState((prev) => ({
+              ...prev,
+              studentNickname: nickname,
+              leaderboardAvatarId: avatarId,
+              leaderboardVisible: visible,
+            }));
+          }}
+          onImportGuestProgress={() => {
+            const guest = loadAppState(null);
+            if (guest.xp <= 0 || !user) return;
+            updateState((prev) => ({
+              ...guest,
+              studentNickname:
+                prev.studentNickname || buildSafeNickname(undefined, user.displayName),
+              leaderboardAvatarId: prev.leaderboardAvatarId ?? 'sparky_gold',
+              leaderboardVisible: prev.leaderboardVisible !== false,
+            }));
+            // Reset guest slot so another friend doesn't import the same XP twice
+            saveAppState(structuredClone(DEFAULT_STATE), null);
+            setGuestXpAvailable(0);
+          }}
+          onClose={() => setShowLeaderboard(false)}
         />
       )}
     </div>

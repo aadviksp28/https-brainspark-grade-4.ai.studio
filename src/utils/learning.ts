@@ -5,6 +5,9 @@ import type {
   DiagnosticAnswerRecord,
   DifficultyLevel,
   PathwayNode,
+  PlantCondition,
+  RubricCheckResult,
+  RubricRule,
   SkillMastery,
 } from '../types';
 
@@ -233,16 +236,167 @@ export function computeDiagnosticPlacement(
   return { recommendedLevels, summary };
 }
 
+export function checkOrderSteps(userOrder: string[], correctOrder: string[]): boolean {
+  if (userOrder.length !== correctOrder.length || correctOrder.length === 0) return false;
+  return userOrder.every((id, idx) => id === correctOrder[idx]);
+}
+
+export function evaluateRubricWrite(rawText: string, rule: RubricRule): RubricCheckResult {
+  const text = rawText.trim();
+  const lower = text.toLowerCase();
+  const words = text.split(/\s+/).filter(Boolean);
+
+  const hasIdea = rule.ideaKeywords.some((kw) => lower.includes(kw.toLowerCase()));
+  const hasClue = rule.clueKeywords.some((kw) => lower.includes(kw.toLowerCase()));
+
+  const startsCapital = /^[A-Z"']/.test(text);
+  const endsPunct = /[.!?]["']?$/.test(text);
+  const longEnough = words.length >= rule.minWords;
+  const sentenceOk = rule.requireCapAndPunctuation
+    ? startsCapital && endsPunct && longEnough
+    : longEnough;
+
+  const items: RubricCheckResult['items'] = [
+    {
+      id: 'idea',
+      label: rule.ideaLabel,
+      met: hasIdea,
+      note: hasIdea ? 'Clear idea! You answered the question.' : rule.ideaHint,
+    },
+    {
+      id: 'clue',
+      label: rule.clueLabel,
+      met: hasClue,
+      note: hasClue ? 'Nice clue from the reading or lab!' : rule.clueHint,
+    },
+    {
+      id: 'sentence',
+      label: rule.sentenceLabel,
+      met: sentenceOk,
+      note: sentenceOk
+        ? 'Neat sentence with strong start and ending!'
+        : !longEnough
+          ? `Try adding a few more words (at least ${rule.minWords} words).`
+          : !startsCapital
+            ? 'Start your sentence with a capital letter.'
+            : 'Finish your sentence with a full stop (.), !, or ?.',
+    },
+  ];
+
+  const score = items.filter((i) => i.met).length as 0 | 1 | 2 | 3;
+  const passed = score >= 2;
+  const headline =
+    score === 3
+      ? 'Super writing! 3/3 stars!'
+      : score === 2
+        ? 'Great start! 2/3 stars!'
+        : 'Keep going! Good first try!';
+
+  const firstMissing = items.find((i) => !i.met);
+  const nextStep = firstMissing
+    ? `Tiny next step: ${firstMissing.note}`
+    : 'You included an idea, a clue, and a neat sentence!';
+
+  return { score, passed, headline, nextStep, items };
+}
+
+export interface PlantSimOutcome {
+  health: 'healthy' | 'struggling' | 'wilting';
+  statusTag: string;
+  leafColor: string;
+  stemDroop: boolean;
+  oxygenLevel: 'high' | 'low' | 'none';
+  sugarLevel: 'full' | 'low' | 'none';
+  waterFlow: boolean;
+  summary: string;
+}
+
+export function simulatePlantLab(cond: PlantCondition): PlantSimOutcome {
+  if (cond.water === 'dry') {
+    return {
+      health: 'wilting',
+      statusTag: 'NEEDS WATER',
+      leafColor: '#B59E5F',
+      stemDroop: true,
+      oxygenLevel: 'none',
+      sugarLevel: 'none',
+      waterFlow: false,
+      summary: 'Soil is dry. Without water travelling up the stem, the leaves droop and stop making food.',
+    };
+  }
+  if (cond.water === 'waterlogged') {
+    return {
+      health: 'struggling',
+      statusTag: 'TOO MUCH WATER',
+      leafColor: '#98A869',
+      stemDroop: true,
+      oxygenLevel: 'low',
+      sugarLevel: 'low',
+      waterFlow: true,
+      summary: 'Too much water blocks air around the roots, so leaves turn yellowish and slow down.',
+    };
+  }
+  if (cond.sunlight === 'dark') {
+    return {
+      health: 'wilting',
+      statusTag: 'LOW FOOD (NO SUNLIGHT)',
+      leafColor: '#C8B96A',
+      stemDroop: false,
+      oxygenLevel: 'none',
+      sugarLevel: 'none',
+      waterFlow: true,
+      summary: 'In the dark, leaves get water but no light energy. They turn pale yellow and make no food.',
+    };
+  }
+  if (cond.air === 'sealed') {
+    return {
+      health: 'struggling',
+      statusTag: 'LOW AIR (CO₂)',
+      leafColor: '#9CB47A',
+      stemDroop: false,
+      oxygenLevel: 'low',
+      sugarLevel: 'low',
+      waterFlow: true,
+      summary: 'The sealed box traps air away from the leaves, so very little carbon dioxide enters to make food.',
+    };
+  }
+  if (cond.sunlight === 'shaded') {
+    return {
+      health: 'struggling',
+      statusTag: 'SLOW GROWTH (SHADE)',
+      leafColor: '#76A865',
+      stemDroop: false,
+      oxygenLevel: 'low',
+      sugarLevel: 'low',
+      waterFlow: true,
+      summary: 'Partial shade gives only a little light energy, so the plant grows slowly with fewer bubbles.',
+    };
+  }
+  return {
+    health: 'healthy',
+    statusTag: 'HEALTHY',
+    leafColor: '#16A34A',
+    stemDroop: false,
+    oxygenLevel: 'high',
+    sugarLevel: 'full',
+    waterFlow: true,
+    summary: 'Bright sunlight, right water, and fresh air let leaves make food (sugar) and release oxygen bubbles!',
+  };
+}
+
 export function buildDailyBalancedPlan(
   todayIso: string,
-  pathwayNodes: PathwayNode[],
+  mathNodes: PathwayNode[],
   skillMastery: Record<string, SkillMastery>,
-  parentOverrides: string[] = []
+  parentOverrides: string[] = [],
+  englishNodes: PathwayNode[] = [],
+  scienceNodes: PathwayNode[] = []
 ): DailyPlanState {
   const items: DailyPlanItem[] = [];
+  const allNodes = [...mathNodes, ...englishNodes, ...scienceNodes];
 
-  // 1. Due review first if any node or skill is due today
-  const dueNode = pathwayNodes.find((n) => isReviewDue(skillMastery[n.id]?.nextReviewAt, todayIso));
+  // 1. Due spaced review across ANY pathway first!
+  const dueNode = allNodes.find((n) => isReviewDue(skillMastery[n.id]?.nextReviewAt, todayIso));
   if (dueNode) {
     items.push({
       id: `review-${dueNode.id}`,
@@ -254,49 +408,92 @@ export function buildDailyBalancedPlan(
       completed: false,
     });
   } else {
-    // Pick next unlocked unmastered pathway node (or F1)
-    const nextNode =
-      pathwayNodes.find(
+    const nextMath =
+      mathNodes.find(
         (n) =>
-          isPathwayNodeUnlocked(n, pathwayNodes, skillMastery, parentOverrides) &&
+          isPathwayNodeUnlocked(n, mathNodes, skillMastery, parentOverrides) &&
           !isPathwayNodeMastered(n, skillMastery[n.id])
-      ) ?? pathwayNodes[0];
+      ) ?? mathNodes[0];
 
-    if (nextNode) {
-      const doneLesson = Boolean(skillMastery[nextNode.id]?.lessonCompleted);
+    if (nextMath) {
+      const doneLesson = Boolean(skillMastery[nextMath.id]?.lessonCompleted);
       items.push({
-        id: `pathway-${nextNode.id}`,
+        id: `pathway-${nextMath.id}`,
         type: 'pathway',
         subject: 'math',
-        targetId: nextNode.id,
-        label: `${nextNode.code}: ${nextNode.title}`,
+        targetId: nextMath.id,
+        label: `${nextMath.code}: ${nextMath.title}`,
         subtitle: doneLesson ? 'Independent practice' : 'Concept lesson + practice',
         completed: false,
       });
     }
   }
 
-  // 2. Balanced English quest
-  items.push({
-    id: 'daily-english',
-    type: 'english',
-    subject: 'english',
-    targetId: null,
-    label: 'English Skill Boost',
-    subtitle: '2–3 quick grammar or reading questions',
-    completed: false,
-  });
+  // 2. Balanced English quest (pathway node when provided, else Smart Mix)
+  const nextEnglish =
+    englishNodes.length > 0
+      ? englishNodes.find(
+          (n) =>
+            isPathwayNodeUnlocked(n, englishNodes, skillMastery, parentOverrides) &&
+            !isPathwayNodeMastered(n, skillMastery[n.id])
+        ) ?? englishNodes[0]
+      : null;
 
-  // 3. Balanced Science quest
-  items.push({
-    id: 'daily-science',
-    type: 'science',
-    subject: 'evs',
-    targetId: null,
-    label: 'Science / EVS Explorer',
-    subtitle: '2–3 concept discovery questions',
-    completed: false,
-  });
+  if (nextEnglish && dueNode?.id !== nextEnglish.id) {
+    const doneLesson = Boolean(skillMastery[nextEnglish.id]?.lessonCompleted);
+    items.push({
+      id: `pathway-${nextEnglish.id}`,
+      type: 'english',
+      subject: 'english',
+      targetId: nextEnglish.id,
+      label: `${nextEnglish.code}: ${nextEnglish.title}`,
+      subtitle: doneLesson ? 'Illustrated story practice' : 'Reading lesson + activity',
+      completed: false,
+    });
+  } else {
+    items.push({
+      id: 'daily-english',
+      type: 'english',
+      subject: 'english',
+      targetId: null,
+      label: 'English Skill Boost',
+      subtitle: '2–3 quick grammar or reading questions',
+      completed: false,
+    });
+  }
+
+  // 3. Balanced Science quest (Plants Lab pathway when provided, else Smart Mix)
+  const nextScience =
+    scienceNodes.length > 0
+      ? scienceNodes.find(
+          (n) =>
+            isPathwayNodeUnlocked(n, scienceNodes, skillMastery, parentOverrides) &&
+            !isPathwayNodeMastered(n, skillMastery[n.id])
+        ) ?? scienceNodes[0]
+      : null;
+
+  if (nextScience && dueNode?.id !== nextScience.id) {
+    const doneLesson = Boolean(skillMastery[nextScience.id]?.lessonCompleted);
+    items.push({
+      id: `pathway-${nextScience.id}`,
+      type: 'science',
+      subject: 'evs',
+      targetId: nextScience.id,
+      label: `${nextScience.code}: ${nextScience.title}`,
+      subtitle: doneLesson ? 'Plant Lab investigation' : 'Science lesson + safe lab',
+      completed: false,
+    });
+  } else {
+    items.push({
+      id: 'daily-science',
+      type: 'science',
+      subject: 'evs',
+      targetId: null,
+      label: 'Science / EVS Explorer',
+      subtitle: '2–3 concept discovery questions',
+      completed: false,
+    });
+  }
 
   return { date: todayIso, items };
 }

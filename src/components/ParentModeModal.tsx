@@ -6,6 +6,7 @@ import {
   BarChart3,
   CheckCircle2,
   Cloud,
+  Database,
   FileText,
   Flag,
   Lock,
@@ -20,6 +21,8 @@ import {
 } from 'lucide-react';
 import type { AppState, CoreSubjectId, CustomQuiz } from '../types';
 import { FRACTIONS_PATHWAY_NODES } from '../data/fractionsPathway';
+import { ENGLISH_PATHWAY_NODES } from '../data/englishPathway';
+import { SCIENCE_PATHWAY_NODES } from '../data/sciencePathway';
 import { SKILL_TREE } from '../data/questionBank';
 import { scanWorksheetToQuiz } from '../services/studyApi';
 import { getRetentionLabel } from '../utils/learning';
@@ -86,6 +89,8 @@ interface ParentModeModalProps {
   onClearFlagged: (entryId: string) => void;
   onClearMissed: (entryId: string) => void;
   onPinUpdated: (pin: string) => void;
+  sharedBankCount?: { math: number; english: number; evs: number; total: number };
+  onRefreshSharedBank?: () => Promise<void>;
 }
 
 export default function ParentModeModal({
@@ -105,6 +110,8 @@ export default function ParentModeModal({
   onClearFlagged,
   onClearMissed,
   onPinUpdated,
+  sharedBankCount = { math: 0, english: 0, evs: 0, total: 0 },
+  onRefreshSharedBank,
 }: ParentModeModalProps) {
   const [unlocked, setUnlocked] = useState(false);
   const [pinInput, setPinInput] = useState('');
@@ -112,6 +119,7 @@ export default function ParentModeModal({
   const [activeTab, setActiveTab] = useState<'dashboard' | 'scanner' | 'review' | 'settings'>(
     'dashboard'
   );
+  const [reportPathway, setReportPathway] = useState<CoreSubjectId>('math');
 
   // Scanner state
   const [quizTitle, setQuizTitle] = useState('');
@@ -353,23 +361,45 @@ export default function ParentModeModal({
                     </div>
                   </div>
 
-                  {/* Independent Mastery & Retention Report (Fractions Pathway) */}
+                  {/* Independent Mastery & Retention Report (All 3 Pathways) */}
                   <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <h3 className="text-sm font-bold text-slate-900">
-                          Independent Mastery &amp; Retention (Fractions Pathway)
+                          Independent Mastery &amp; Retention
                         </h3>
                         <p className="text-xs text-slate-500">
                           Tracks solo unassisted wins separately from Sparky hint-assisted attempts.
                         </p>
                       </div>
-                      {state.diagnostic?.status === 'done' && (
-                        <span className="text-xs font-semibold text-blue-700">
-                          {state.diagnostic.summary}
-                        </span>
-                      )}
+                      <div className="inline-flex rounded-lg bg-slate-200/80 p-0.5 text-[11px] font-semibold">
+                        {(
+                          [
+                            { id: 'math', label: 'Fractions' },
+                            { id: 'english', label: 'Reading' },
+                            { id: 'evs', label: 'Plants Lab' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setReportPathway(opt.id)}
+                            className={`px-2.5 py-1 rounded-md transition-colors whitespace-nowrap ${
+                              reportPathway === opt.id
+                                ? 'bg-white text-slate-900 shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
                     </div>
+                    {state.diagnostic?.status === 'done' && (
+                      <p className="text-xs font-semibold text-blue-700">
+                        {state.diagnostic.summary}
+                      </p>
+                    )}
 
                     <div className="overflow-x-auto">
                       <table className="w-full text-xs text-left border-collapse">
@@ -383,7 +413,12 @@ export default function ParentModeModal({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-200/70">
-                          {FRACTIONS_PATHWAY_NODES.map((node) => {
+                          {(reportPathway === 'english'
+                            ? ENGLISH_PATHWAY_NODES
+                            : reportPathway === 'evs'
+                              ? SCIENCE_PATHWAY_NODES
+                              : FRACTIONS_PATHWAY_NODES
+                          ).map((node) => {
                             const stats = state.skillMastery[node.id];
                             const indAtt = stats?.independentAttempts ?? 0;
                             const indCor = stats?.independentCorrect ?? 0;
@@ -440,6 +475,38 @@ export default function ParentModeModal({
                       </table>
                     </div>
                   </div>
+
+                  {/* Latest Writing Samples (local only, capped at 3) */}
+                  {state.recentWritingSamples && state.recentWritingSamples.length > 0 && (
+                    <div className="p-4 rounded-xl bg-violet-50/50 border border-violet-200 space-y-2.5">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900">
+                          Latest Writing &amp; Explanation Samples
+                        </h3>
+                        <p className="text-xs text-slate-500">
+                          Saved privately on this device (last 3 entries) so you can cheer on progress.
+                        </p>
+                      </div>
+                      <div className="space-y-2">
+                        {state.recentWritingSamples.map((sample) => (
+                          <div
+                            key={sample.id}
+                            className="p-3 rounded-lg bg-white border border-violet-100 text-xs space-y-1"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-slate-800 truncate">
+                                {sample.prompt}
+                              </span>
+                              <span className="font-mono font-bold text-violet-700 shrink-0">
+                                {sample.score}/3 stars
+                              </span>
+                            </div>
+                            <p className="text-slate-700 leading-relaxed">&ldquo;{sample.response}&rdquo;</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Two-Column SmartScore Breakdown */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -952,6 +1019,54 @@ export default function ParentModeModal({
                         );
                       })}
                     </div>
+                  </div>
+
+                  {/* Shared Question Bank DB & Gemini Key Usage */}
+                  <div className="md:col-span-2 pt-5 border-t border-slate-200 space-y-3">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1 max-w-2xl">
+                        <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                          <Database className="w-4 h-4 text-sky-600" />
+                          Shared Question Bank &amp; Gemini Usage
+                        </h3>
+                        <p className="text-xs text-slate-600 leading-relaxed">
+                          For security, students never paste API keys into the browser. All AI calls use the app host’s shared server-side Gemini key with a fair <strong>40 requests/day per student account</strong> cap. Whenever any student answers a fresh AI question correctly, it is automatically saved into the shared database so every friend reuses it instantly with <strong>zero extra Gemini calls</strong>.
+                        </p>
+                      </div>
+                      {user && onRefreshSharedBank && (
+                        <button
+                          type="button"
+                          onClick={onRefreshSharedBank}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap shrink-0"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          Refresh DB
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center tabular-nums">
+                      <div className="p-3 rounded-xl bg-sky-50 border border-sky-200">
+                        <p className="text-lg font-extrabold text-sky-900">{sharedBankCount.total}</p>
+                        <p className="text-[11px] font-semibold text-sky-700">Reusable Total</p>
+                      </div>
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                        <p className="text-lg font-extrabold text-slate-900">{sharedBankCount.math}</p>
+                        <p className="text-[11px] font-semibold text-slate-600">Math</p>
+                      </div>
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                        <p className="text-lg font-extrabold text-slate-900">{sharedBankCount.english}</p>
+                        <p className="text-[11px] font-semibold text-slate-600">English</p>
+                      </div>
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                        <p className="text-lg font-extrabold text-slate-900">{sharedBankCount.evs}</p>
+                        <p className="text-[11px] font-semibold text-slate-600">Science</p>
+                      </div>
+                    </div>
+
+                    <p className="text-[11px] text-slate-500">
+                      Want completely separate Gemini billing for another family? They can remix/deploy their own copy with their own server-side <code className="font-mono">GEMINI_API_KEY</code> secret.
+                    </p>
                   </div>
                 </div>
               )}

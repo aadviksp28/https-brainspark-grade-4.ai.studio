@@ -1,203 +1,239 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
-  Bot,
-  ChevronRight,
   Compass,
   Eye,
   ListChecks,
+  MessageCircle,
+  PenLine,
   Send,
   Sparkles,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import type { SparkyChatMode, SparkyMessage, SparkyMood } from '../types';
+import type { QuizQuestion, SparkyChatMode, SparkyMessage, SparkyMood } from '../types';
+import { playSound } from '../utils/sound';
+import { SparkyAvatar, SparkyRobot } from './SparkyRobot';
+import SparkyVisualStage from './SparkyVisualStage';
 
-export const SPARKY_AVATARS: Record<SparkyMood, string> = {
-  idle: '/src/assets/images/sparky_bot_idle_1797683716107.jpg',
-  thinking: '/src/assets/images/sparky_bot_thinking_1797683715957.jpg',
-  explain: '/src/assets/images/sparky_bot_explain_1797683714523.jpg',
-  celebrate: '/src/assets/images/sparky_bot_celebrate_1797683716789.jpg',
-};
+export { SparkyAvatar, SparkyRobot };
+
+const POKE_LINES = [
+  'Beep-boop! Ready to look at the picture together?',
+  'Whirr-click! Tap 1. Nudge for a gentle clue!',
+  'Boop! Tap me anytime, or try solving solo for bonus stars!',
+  'Bleep! Need to draw it out? Open the Scratchpad above.',
+];
 
 const MOOD_STATUS: Record<SparkyMood, string> = {
-  idle: 'Ready to help',
-  thinking: 'Thinking up a clue...',
-  explain: 'Walking through steps',
-  celebrate: 'Awesome work!',
+  idle: 'Your robot study friend',
+  thinking: 'Scanning the clues...',
+  explain: 'Showing how it works',
+  celebrate: 'Woohoo! Great thinking!',
 };
 
-interface SparkyAvatarProps {
-  mood: SparkyMood;
-  sizeClass?: string;
-  alt?: string;
-  animated?: boolean;
-}
-
-export function SparkyAvatar({
-  mood,
-  sizeClass = 'w-12 h-12',
-  alt = 'Sparky study bot',
-  animated = false,
-}: SparkyAvatarProps) {
-  const [imgFailed, setImgFailed] = useState(false);
-
-  if (imgFailed) {
-    return (
-      <div
-        className={`${sizeClass} rounded-xl bg-sky-100 border border-sky-200 flex items-center justify-center shrink-0 ${
-          animated ? 'animate-sparky-float' : ''
-        }`}
-        aria-label={alt}
-      >
-        <Bot className="w-1/2 h-1/2 text-sky-700" />
-      </div>
-    );
-  }
-
-  return (
-    <img
-      src={SPARKY_AVATARS[mood]}
-      alt={alt}
-      referrerPolicy="no-referrer"
-      onError={() => setImgFailed(true)}
-      className={`${sizeClass} rounded-xl object-cover bg-white border border-slate-200 shrink-0 ${
-        animated ? 'animate-sparky-float' : ''
-      }`}
-    />
-  );
-}
-
 interface SparkyHintCoachProps {
+  question?: QuizQuestion | null;
   mood: SparkyMood;
   messages: SparkyMessage[];
   walkthroughSteps: string[];
   revealedStepCount: number;
   loading: boolean;
   submitted: boolean;
+  isCorrect?: boolean;
   selectedOptionIndex: number | null;
   maxRungUsed: 0 | 1 | 2 | 3 | 4;
   hasUsedClue: boolean;
   hasUsedStrategy: boolean;
   hasUsedFirstStep: boolean;
   isSpeaking: boolean;
+  soundEnabled?: boolean;
   onRequestMode: (mode: SparkyChatMode, userMessage?: string) => void;
   onRevealNextStep: () => void;
   onToggleSpeakLatest: () => void;
-  onClose: () => void;
+  onSpeakText?: (text: string) => void;
+  onOpenScratchpad?: () => void;
+  onClose?: () => void;
 }
 
 export default function SparkyHintCoach({
+  question = null,
   mood,
   messages,
   walkthroughSteps,
   revealedStepCount,
   loading,
   submitted,
+  isCorrect = false,
   selectedOptionIndex,
   maxRungUsed,
   hasUsedClue,
   hasUsedStrategy,
   hasUsedFirstStep,
   isSpeaking,
+  soundEnabled = true,
   onRequestMode,
   onRevealNextStep,
   onToggleSpeakLatest,
+  onSpeakText,
+  onOpenScratchpad,
   onClose,
 }: SparkyHintCoachProps) {
   const [draft, setDraft] = useState('');
-  const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const [askExpanded, setAskExpanded] = useState(false);
+  const [pokeIndex, setPokeIndex] = useState(-1);
 
+  // Reset poke caption when question changes
   useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages.length, revealedStepCount, loading]);
+    setPokeIndex(-1);
+    setAskExpanded(false);
+  }, [question?.id]);
 
-  const hasRemainingSteps = walkthroughSteps.length > 0 && revealedStepCount < walkthroughSteps.length;
-  const visibleSteps = walkthroughSteps.slice(0, revealedStepCount);
+  const latestSparky = [...messages].reverse().find((m) => m.role === 'sparky');
+  const speechText = loading
+    ? 'Beep-boop! Building a picture clue for you...'
+    : latestSparky?.text
+      ? latestSparky.text
+      : pokeIndex >= 0
+        ? POKE_LINES[pokeIndex]
+        : submitted
+          ? isCorrect
+            ? 'Woohoo! You nailed it! Tap 4. Explain if you want to replay the visual steps.'
+            : 'Nice try! Let’s check the visual board together—tap 4. Explain to see every step.'
+          : 'Hi friend! Try solving solo first, or tap 1. Nudge and I will show a picture clue.';
+
+  const speechLabel = latestSparky?.label || (submitted ? (isCorrect ? 'Celebration' : 'Let’s review') : 'Sparky');
+
+  const handlePoke = () => {
+    playSound('hint', soundEnabled);
+    setPokeIndex((i) => (i + 1) % POKE_LINES.length);
+  };
 
   const handleSend = (e: FormEvent) => {
     e.preventDefault();
     const cleaned = draft.trim();
     if (!cleaned || loading) return;
     setDraft('');
+    setAskExpanded(false);
     onRequestMode('followup', cleaned);
   };
 
+  const handleListen = () => {
+    if (messages.length === 0 && walkthroughSteps.length === 0 && onSpeakText) {
+      onSpeakText(speechText);
+      return;
+    }
+    onToggleSpeakLatest();
+  };
+
   const quickChips = submitted
-    ? [
-        'Explain simpler!',
-        selectedOptionIndex !== null ? 'Why not my pick?' : 'Show a tiny example',
-        'How to check next time?',
-      ]
-    : ['Explain simpler!', 'Show a tiny example', 'What should I draw?'];
+    ? ['Explain simpler!', selectedOptionIndex !== null ? 'Why not my pick?' : 'Show an example']
+    : ['Explain simpler!', 'Show an example'];
 
   return (
     <div
       role="region"
-      aria-label="Sparky Study Bot Hint Coach"
+      aria-label="Sparky Interactive Robot Companion"
       className="flex flex-col h-full min-h-0 bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm animate-settle"
     >
-      {/* Header with Sparky Portrait */}
-      <div className="px-4 py-3.5 bg-gradient-to-r from-sky-50 via-white to-indigo-50/70 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="relative shrink-0">
-            <SparkyAvatar
-              mood={loading ? 'thinking' : mood}
-              sizeClass="w-14 h-14"
-              alt={`Sparky bot looking ${mood}`}
-              animated
-            />
-          </div>
+      {/* Top Interactive Robot Stage */}
+      <div className="px-4 pt-3 pb-3 bg-gradient-to-br from-amber-50/80 via-sky-50/60 to-white border-b border-slate-200 shrink-0 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <h2 className="font-display text-base font-bold text-slate-900 leading-tight truncate">
-              Sparky · Study Bot
+            <h2 className="font-display text-sm font-bold text-slate-900 leading-tight truncate">
+              Sparky
+              <span className="text-slate-500 font-medium"> · {loading ? 'Thinking...' : MOOD_STATUS[mood]}</span>
             </h2>
-            <p className="text-xs font-medium text-sky-700 truncate mt-0.5">
-              {loading ? 'Sparky is building an answer...' : MOOD_STATUS[mood]}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleListen}
+              aria-label={isSpeaking ? 'Stop Sparky voice' : 'Hear Sparky speak'}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
+                isSpeaking
+                  ? 'bg-sky-600 border-sky-600 text-white'
+                  : 'bg-white border-slate-200 hover:border-sky-300 text-slate-700 hover:text-sky-800'
+              }`}
+            >
+              {isSpeaking ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5 text-sky-600" />}
+              {isSpeaking ? 'Stop' : 'Talk'}
+            </button>
+
+            {onOpenScratchpad ? (
+              <button
+                type="button"
+                onClick={onOpenScratchpad}
+                aria-label="Open optional scratchpad"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-slate-400 hover:bg-slate-50 text-xs font-semibold text-slate-700 transition-colors whitespace-nowrap"
+              >
+                <PenLine className="w-3.5 h-3.5 text-slate-600" />
+                Scratchpad
+              </button>
+            ) : onClose ? (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close Sparky"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-xs font-semibold text-slate-700"
+              >
+                <X className="w-3.5 h-3.5" />
+                Close
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        {/* Robot + Comic Speech Bubble */}
+        <div className="flex items-center gap-3">
+          <SparkyRobot
+            mood={mood}
+            isSpeaking={isSpeaking}
+            isLoading={loading}
+            energyLevel={maxRungUsed}
+            size="lg"
+            interactive
+            onPoke={handlePoke}
+          />
+
+          <div className="relative flex-1 min-w-0 bg-white rounded-2xl border-2 border-slate-200 px-3.5 py-2.5 shadow-xs">
+            {/* Speech bubble pointer arrow */}
+            <span
+              aria-hidden="true"
+              className="hidden sm:block absolute -left-[9px] top-1/2 -translate-y-1/2 w-3.5 h-3.5 bg-white border-l-2 border-b-2 border-slate-200 rotate-45"
+            />
+            <p className="text-[10px] font-bold uppercase tracking-wide text-sky-700 mb-0.5">
+              {speechLabel}
+            </p>
+            <p className="text-xs leading-relaxed text-slate-800 font-medium line-clamp-4">
+              {speechText}
             </p>
           </div>
         </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={onToggleSpeakLatest}
-            disabled={messages.length === 0 && visibleSteps.length === 0}
-            aria-label={isSpeaking ? 'Stop reading Sparky reply' : 'Read Sparky reply aloud'}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-sky-300 text-xs font-semibold text-slate-700 hover:text-sky-800 disabled:opacity-40 transition-colors whitespace-nowrap"
-          >
-            {isSpeaking ? (
-              <>
-                <VolumeX className="w-3.5 h-3.5 text-sky-700" />
-                Stop
-              </>
-            ) : (
-              <>
-                <Volume2 className="w-3.5 h-3.5 text-sky-700" />
-                Listen
-              </>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Back to scratchpad"
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-xs font-semibold text-slate-700 transition-colors whitespace-nowrap"
-          >
-            <X className="w-3.5 h-3.5" />
-            Scratchpad
-          </button>
-        </div>
       </div>
 
-      {/* 4-Rung Progressive Hint Ladder */}
-      <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 space-y-2 shrink-0">
+      {/* Scrollable Visual Projector Stage */}
+      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 bg-[#f8fafd]">
+        <SparkyVisualStage
+          question={question}
+          maxRungUsed={maxRungUsed}
+          submitted={submitted}
+          isCorrect={isCorrect}
+          walkthroughSteps={walkthroughSteps}
+          revealedStepCount={revealedStepCount}
+          onRevealNextStep={onRevealNextStep}
+          onSpeakStep={onSpeakText}
+        />
+      </div>
+
+      {/* Compact Bottom Hint Ladder & Optional Collapsed Ask Toggle */}
+      <div className="px-4 py-3 bg-white border-t border-slate-200 space-y-2.5 shrink-0">
         <div className="grid grid-cols-4 gap-1.5">
           <button
             type="button"
-            disabled={loading}
+            disabled={loading || !question}
             onClick={() => onRequestMode('clue')}
             className={`inline-flex items-center justify-center gap-1 px-1.5 py-2 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap disabled:opacity-45 ${
               hasUsedClue
@@ -211,7 +247,7 @@ export default function SparkyHintCoach({
 
           <button
             type="button"
-            disabled={loading}
+            disabled={loading || !question}
             onClick={() => onRequestMode('strategy')}
             className={`inline-flex items-center justify-center gap-1 px-1.5 py-2 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap disabled:opacity-45 ${
               hasUsedStrategy
@@ -225,7 +261,7 @@ export default function SparkyHintCoach({
 
           <button
             type="button"
-            disabled={loading}
+            disabled={loading || !question}
             onClick={() => onRequestMode('first_step')}
             className={`inline-flex items-center justify-center gap-1 px-1.5 py-2 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap disabled:opacity-45 ${
               hasUsedFirstStep
@@ -239,7 +275,7 @@ export default function SparkyHintCoach({
 
           <button
             type="button"
-            disabled={loading}
+            disabled={loading || !question}
             onClick={() => onRequestMode('walkthrough')}
             className={`inline-flex items-center justify-center gap-1 px-1.5 py-2 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap disabled:opacity-45 ${
               walkthroughSteps.length > 0
@@ -252,151 +288,62 @@ export default function SparkyHintCoach({
           </button>
         </div>
 
-        <p className="text-[11px] text-slate-500 flex items-center justify-between gap-2">
-          <span>
+        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+          <span className="truncate">
             {maxRungUsed === 0
-              ? 'No hints used yet — solving solo counts toward Independent Mastery!'
-              : `Hint rung ${maxRungUsed}/4 used — still earns XP! Try the next one solo.`}
+              ? 'No hints used yet — solo counts as Mastery!'
+              : `Clue rung ${maxRungUsed}/4 active — still earns XP!`}
           </span>
-        </p>
-      </div>
 
-      {/* Scrollable Chat & Step-by-Step Walkthrough */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-3 bg-[#f8fafd]">
-        {messages.length === 0 && !loading && (
-          <div className="flex flex-col items-center justify-center text-center py-6 px-4">
-            <SparkyAvatar mood="idle" sizeClass="w-24 h-24" alt="Sparky waving hello" animated />
-            <p className="font-display text-base font-bold text-slate-900 mt-3">
-              Stuck? I can help brick by brick!
-            </p>
-            <p className="text-xs text-slate-600 mt-1 max-w-[34ch] leading-relaxed">
-              Tap <strong>1. Clue</strong> for a tiny nudge, <strong>2. First Step</strong> to start on your scratchpad, or <strong>3. Explain It</strong> for the full walkthrough.
-            </p>
-          </div>
-        )}
-
-        {messages.map((msg) => (
-          <div
-            key={msg.id}
-            className={`flex items-end gap-2.5 animate-settle ${
-              msg.role === 'kid' ? 'justify-end' : 'justify-start'
-            }`}
-          >
-            {msg.role === 'sparky' && (
-              <SparkyAvatar
-                mood={msg.mood ?? mood}
-                sizeClass="w-8 h-8"
-                alt="Sparky"
-              />
-            )}
-            <div
-              className={`max-w-[85%] px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed ${
-                msg.role === 'kid'
-                  ? 'bg-slate-900 text-white rounded-br-sm'
-                  : 'bg-white border border-slate-200 text-slate-800 rounded-bl-sm'
+          <div className="flex items-center gap-1 shrink-0">
+            {quickChips.map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                disabled={loading || !question}
+                onClick={() => onRequestMode('followup', chip)}
+                className="hidden sm:inline-flex px-2 py-1 rounded-md bg-slate-100 hover:bg-sky-50 hover:text-sky-800 border border-slate-200 text-[10px] font-semibold text-slate-700 transition-colors whitespace-nowrap disabled:opacity-45"
+              >
+                {chip}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setAskExpanded((v) => !v)}
+              aria-expanded={askExpanded}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                askExpanded
+                  ? 'bg-slate-900 border-slate-900 text-white'
+                  : 'bg-white border-slate-200 hover:border-slate-400 text-slate-700'
               }`}
             >
-              {msg.label && msg.role === 'sparky' && (
-                <p className="text-[11px] font-bold text-sky-700 mb-0.5">{msg.label}</p>
-              )}
-              <p className="whitespace-pre-line">{msg.text}</p>
-            </div>
-          </div>
-        ))}
-
-        {/* Progressive Brick-by-Brick Solution Walkthrough */}
-        {visibleSteps.length > 0 && (
-          <div className="space-y-2 pt-1">
-            {visibleSteps.map((stepText, idx) => {
-              const isFinalStep =
-                idx === walkthroughSteps.length - 1 && !hasRemainingSteps;
-              return (
-                <div
-                  key={`step-${idx}`}
-                  className={`p-3 rounded-xl border flex items-start gap-2.5 animate-settle ${
-                    isFinalStep
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
-                      : 'bg-white border-sky-200 text-slate-800'
-                  }`}
-                >
-                  <span
-                    className={`w-6 h-6 rounded-md text-xs font-bold flex items-center justify-center shrink-0 tabular-nums ${
-                      isFinalStep
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-sky-600 text-white'
-                    }`}
-                  >
-                    {idx + 1}
-                  </span>
-                  <p className="text-sm leading-relaxed pt-0.5">{stepText}</p>
-                </div>
-              );
-            })}
-
-            {hasRemainingSteps && (
-              <div className="flex justify-end pt-1">
-                <button
-                  type="button"
-                  onClick={onRevealNextStep}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold transition-colors whitespace-nowrap"
-                >
-                  Next step ({revealedStepCount + 1} of {walkthroughSteps.length})
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {loading && (
-          <div className="flex items-center gap-2.5 animate-settle">
-            <SparkyAvatar mood="thinking" sizeClass="w-8 h-8" alt="Sparky thinking" />
-            <div className="px-3.5 py-2.5 rounded-2xl rounded-bl-sm bg-white border border-slate-200 text-xs font-medium text-slate-600 flex items-center gap-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse" />
-              <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse [animation-delay:120ms]" />
-              <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse [animation-delay:240ms]" />
-              <span>Thinking...</span>
-            </div>
-          </div>
-        )}
-
-        <div ref={scrollEndRef} />
-      </div>
-
-      {/* Quick Follow-Up Chips + Mini Question Box */}
-      <div className="px-4 py-3 bg-white border-t border-slate-200 space-y-2.5 shrink-0">
-        <div className="flex flex-wrap gap-1.5">
-          {quickChips.map((chip) => (
-            <button
-              key={chip}
-              type="button"
-              disabled={loading}
-              onClick={() => onRequestMode('followup', chip)}
-              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-sky-50 hover:text-sky-800 border border-slate-200 hover:border-sky-200 text-[11px] font-semibold text-slate-700 transition-colors whitespace-nowrap disabled:opacity-45"
-            >
-              {chip}
+              <MessageCircle className="w-3 h-3" />
+              Type
             </button>
-          ))}
+          </div>
         </div>
 
-        <form onSubmit={handleSend} className="flex items-center gap-2">
-          <input
-            type="text"
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            placeholder="Ask Sparky anything about this question..."
-            maxLength={240}
-            className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 focus:bg-white focus:border-sky-500 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none"
-          />
-          <button
-            type="submit"
-            disabled={loading || !draft.trim()}
-            aria-label="Send question to Sparky"
-            className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white shrink-0 transition-colors"
-          >
-            <Send className="w-4 h-4" />
-          </button>
-        </form>
+        {askExpanded && (
+          <form onSubmit={handleSend} className="flex items-center gap-2 pt-1 animate-settle">
+            <input
+              type="text"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder="Ask Sparky a quick question..."
+              maxLength={240}
+              autoFocus
+              className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 focus:bg-white focus:border-sky-500 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={loading || !draft.trim()}
+              aria-label="Send question to Sparky"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white shrink-0 transition-colors"
+            >
+              <Send className="w-3.5 h-3.5" />
+            </button>
+          </form>
+        )}
       </div>
     </div>
   );

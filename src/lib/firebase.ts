@@ -23,7 +23,17 @@ import {
   where,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import type { AppState, CustomQuiz, FlaggedQuestion, MissedQuestion } from '../types';
+import type {
+  AppState,
+  CoreSubjectId,
+  CustomQuiz,
+  DifficultyLevel,
+  FlaggedQuestion,
+  LeaderboardAvatarId,
+  LeaderboardEntry,
+  MissedQuestion,
+  QuizQuestion,
+} from '../types';
 
 const app = initializeApp(firebaseConfig);
 export const db = initializeFirestore(
@@ -147,6 +157,63 @@ export async function signOutAccount(): Promise<void> {
   await signOut(auth);
 }
 
+// Track known cloud docs in memory so repeated saves use updateDoc directly (saves 1 read per write!)
+const knownUserDocs = new Set<string>();
+const knownLeaderboardDocs = new Set<string>();
+let leaderboardCache: { fetchedAt: number; entries: LeaderboardEntry[] } | null = null;
+
+export function clearCloudCache(): void {
+  leaderboardCache = null;
+}
+
+const VALID_AVATAR_IDS: LeaderboardAvatarId[] = [
+  'sparky_gold',
+  'sparky_sky',
+  'sparky_mint',
+  'sparky_coral',
+  'sparky_violet',
+  'sparky_amber',
+];
+
+export function buildSafeNickname(preferred?: string | null, fallbackName?: string | null): string {
+  const raw = (preferred?.trim() || fallbackName?.trim().split(/\s+/)[0] || 'Explorer')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const safe = raw.slice(0, 24);
+  return safe.length > 0 ? safe : 'Explorer';
+}
+
+function sanitizeAvatarId(avatarId?: string): LeaderboardAvatarId {
+  return VALID_AVATAR_IDS.includes(avatarId as LeaderboardAvatarId)
+    ? (avatarId as LeaderboardAvatarId)
+    : 'sparky_gold';
+}
+
+function buildLeaderboardPayload(userId: string, state: AppState, fallbackName?: string) {
+  const totalAnswered = Math.max(0, Math.min(1_000_000, Math.round(state.totalAnswered)));
+  const totalCorrect = Math.max(0, Math.min(totalAnswered, Math.round(state.totalCorrect)));
+  const masteredSkills = Math.min(
+    40,
+    Object.values(state.skillMastery).filter((s) => s.smartScore >= 80).length
+  );
+  const bestArcadeScore = Math.max(
+    0,
+    Math.min(100_000, Math.round(Math.max(state.highScores.numberBlaster, state.highScores.patternDash)))
+  );
+  return {
+    ownerId: userId,
+    displayName: buildSafeNickname(state.studentNickname, fallbackName),
+    avatarId: sanitizeAvatarId(state.leaderboardAvatarId),
+    xp: Math.max(0, Math.min(10_000_000, Math.round(state.xp))),
+    totalCorrect,
+    totalAnswered,
+    dayStreak: Math.max(0, Math.min(10_000, Math.round(state.dayStreak))),
+    masteredSkills,
+    bestArcadeScore,
+    visible: state.leaderboardVisible !== false,
+  };
+}
+
 function buildProgressPayload(userId: string, state: AppState, displayName?: string) {
   const trimmedSkillMap: Record<string, Record<string, unknown>> = {};
   const entries = Object.entries(state.skillMastery).slice(0, 40);
@@ -224,6 +291,7 @@ export async function loadCloudBundle(userId: string): Promise<{
   try {
     const snap = await getDoc(doc(db, 'users', userId));
     if (snap.exists()) {
+      knownUserDocs.add(userId);
       const data = snap.data();
       progress = {
         xp: Number(data.xp) || 0,
@@ -242,6 +310,8 @@ export async function loadCloudBundle(userId: string): Promise<{
         highScores: data.highScores,
         skillMastery: data.skillMastery || {},
       };
+    } else {
+      knownUserDocs.delete(userId);
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, userPath);
@@ -342,22 +412,101 @@ export async function saveUserProgressCloud(
   const ref = doc(db, 'users', userId);
   const payload = buildProgressPayload(userId, state, displayName);
   try {
-    const existing = await getDoc(ref);
-    if (!existing.exists()) {
-      await setDoc(ref, {
-        ...payload,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      const { ownerId: _ownerId, parentPin: _pin, ...progressOnly } = payload;
-      await updateDoc(ref, {
-        ...progressOnly,
-        updatedAt: serverTimestamp(),
-      });
+    if (!knownUserDocs.has(userId)) {
+      const existing = await getDoc(ref);
+      if (!existing.exists()) {
+        await setDoc(ref, {
+          ...payload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        knownUserDocs.add(userId);
+        return;
+      }
+      knownUserDocs.add(userId);
     }
+    const { ownerId: _ownerId, parentPin: _pin, ...progressOnly } = payload;
+    await updateDoc(ref, {
+      ...progressOnly,
+      updatedAt: serverTimestamp(),
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function syncLeaderboardEntryCloud(
+  userId: string,
+  state: AppState,
+  fallbackName?: string
+): Promise<void> {
+  // Leaderboard create rule enforces hasParentUser(userId), so wait until user doc exists.
+  if (!knownUserDocs.has(userId)) return;
+  const path = `leaderboard/${userId}`;
+  const ref = doc(db, 'leaderboard', userId);
+  const payload = buildLeaderboardPayload(userId, state, fallbackName);
+  try {
+    if (!knownLeaderboardDocs.has(userId)) {
+      const existing = await getDoc(ref);
+      if (!existing.exists()) {
+        await setDoc(ref, {
+          ...payload,
+          updatedAt: serverTimestamp(),
+        });
+        knownLeaderboardDocs.add(userId);
+        leaderboardCache = null;
+        return;
+      }
+      knownLeaderboardDocs.add(userId);
+    }
+    const { ownerId: _ownerId, ...updatable } = payload;
+    await updateDoc(ref, {
+      ...updatable,
+      updatedAt: serverTimestamp(),
+    });
+    leaderboardCache = null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchLeaderboardEntries(
+  forceRefresh = false
+): Promise<LeaderboardEntry[]> {
+  if (!forceRefresh && leaderboardCache && Date.now() - leaderboardCache.fetchedAt < 30_000) {
+    return leaderboardCache.entries;
+  }
+  const path = 'leaderboard';
+  try {
+    // Single equality filter avoids composite index requirement; sorted client-side by chosen tab.
+    const q = query(
+      collection(db, 'leaderboard'),
+      where('visible', '==', true),
+      limit(30)
+    );
+    const snap = await getDocs(q);
+    const entries: LeaderboardEntry[] = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        ownerId: String(data.ownerId || d.id),
+        displayName: buildSafeNickname(data.displayName),
+        avatarId: sanitizeAvatarId(data.avatarId),
+        xp: Math.max(0, Number(data.xp) || 0),
+        totalCorrect: Math.max(0, Number(data.totalCorrect) || 0),
+        totalAnswered: Math.max(0, Number(data.totalAnswered) || 0),
+        dayStreak: Math.max(0, Number(data.dayStreak) || 0),
+        masteredSkills: Math.max(0, Number(data.masteredSkills) || 0),
+        bestArcadeScore: Math.max(0, Number(data.bestArcadeScore) || 0),
+        visible: Boolean(data.visible),
+        updatedAt: data.updatedAt?.toDate
+          ? data.updatedAt.toDate().toISOString()
+          : new Date().toISOString(),
+      };
+    });
+    leaderboardCache = { fetchedAt: Date.now(), entries };
+    return entries;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
   }
 }
 
@@ -462,5 +611,166 @@ export async function deleteFlaggedQuestionCloud(userId: string, entryId: string
     await deleteDoc(doc(db, 'users', userId, 'flaggedQuestions', entryId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export interface SharedQuestionRecord extends QuizQuestion {
+  createdBy: string;
+  helpfulCount: number;
+  flaggedCount: number;
+  status: 'active' | 'hidden';
+}
+
+let sharedBankCache: { fetchedAt: number; items: SharedQuestionRecord[] } | null = null;
+const savedSharedIdsSession = new Set<string>();
+
+export function hashQuestionId(subject: string, questionText: string): string {
+  const norm = `${subject}:${questionText.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < norm.length; i += 1) {
+    const ch = norm.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= ch + i;
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  return `sq_${h1.toString(36)}_${h2.toString(36)}`;
+}
+
+export async function fetchSharedQuestionBank(
+  forceRefresh = false
+): Promise<SharedQuestionRecord[]> {
+  if (!forceRefresh && sharedBankCache && Date.now() - sharedBankCache.fetchedAt < 300_000) {
+    return sharedBankCache.items;
+  }
+  const path = 'questionBank';
+  try {
+    // Single equality filter avoids composite index requirement; filtered client-side by subject/difficulty.
+    const q = query(
+      collection(db, 'questionBank'),
+      where('status', '==', 'active'),
+      limit(60)
+    );
+    const snap = await getDocs(q);
+    const items: SharedQuestionRecord[] = snap.docs.map((d) => {
+      const data = d.data();
+      const subj =
+        data.subject === 'english' || data.subject === 'evs' ? data.subject : 'math';
+      const diff =
+        data.difficulty === 2 || data.difficulty === 3 ? data.difficulty : 1;
+      const opts = Array.isArray(data.options)
+        ? data.options.slice(0, 4).map((o: unknown) => String(o))
+        : ['Option A', 'Option B', 'Option C', 'Option D'];
+      return {
+        id: d.id,
+        createdBy: String(data.createdBy || ''),
+        subject: subj as CoreSubjectId,
+        skillId: typeof data.skillId === 'string' && data.skillId ? data.skillId : undefined,
+        topic: String(data.topic || 'General'),
+        difficulty: diff as DifficultyLevel,
+        passage: typeof data.passage === 'string' && data.passage ? data.passage : undefined,
+        question: String(data.question || ''),
+        options: opts,
+        correctIndex: Math.max(0, Math.min(3, Number(data.correctIndex) || 0)),
+        hint: String(data.hint || ''),
+        workedExample: String(data.workedExample || ''),
+        explanation: String(data.explanation || ''),
+        helpfulCount: Math.max(0, Number(data.helpfulCount) || 0),
+        flaggedCount: Math.max(0, Number(data.flaggedCount) || 0),
+        status: data.status === 'hidden' ? 'hidden' : 'active',
+        source: 'bank',
+      };
+    });
+    sharedBankCache = { fetchedAt: Date.now(), items };
+    return items;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveSharedQuestionCloud(
+  userId: string,
+  question: QuizQuestion
+): Promise<{ saved: boolean; id: string }> {
+  if (
+    !knownUserDocs.has(userId) ||
+    question.subject === 'custom' ||
+    !Array.isArray(question.options) ||
+    question.options.length !== 4
+  ) {
+    return { saved: false, id: '' };
+  }
+  const qId = hashQuestionId(question.subject, question.question);
+  if (savedSharedIdsSession.has(qId)) {
+    return { saved: false, id: qId };
+  }
+  savedSharedIdsSession.add(qId);
+
+  const path = `questionBank/${qId}`;
+  const ref = doc(db, 'questionBank', qId);
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      const curr = existing.data();
+      const nextHelpful = Math.min(100_000, (Number(curr.helpfulCount) || 0) + 1);
+      await updateDoc(ref, { helpfulCount: nextHelpful });
+      return { saved: false, id: qId };
+    }
+
+    const payload: Record<string, unknown> = {
+      createdBy: userId,
+      subject: question.subject,
+      topic: (question.topic || 'General').slice(0, 80),
+      difficulty:
+        question.difficulty === 2 || question.difficulty === 3 ? question.difficulty : 1,
+      question: question.question.slice(0, 600),
+      options: question.options.slice(0, 4).map((o) => String(o).slice(0, 200)),
+      correctIndex: Math.max(0, Math.min(3, Math.round(question.correctIndex))),
+      hint: String(question.hint || '').slice(0, 300),
+      workedExample: String(question.workedExample || '').slice(0, 1200),
+      explanation: String(question.explanation || '').slice(0, 600),
+      helpfulCount: 1,
+      flaggedCount: 0,
+      status: 'active',
+      createdAt: serverTimestamp(),
+    };
+    if (question.skillId) payload.skillId = question.skillId.slice(0, 80);
+    if (question.passage) payload.passage = question.passage.slice(0, 800);
+
+    await setDoc(ref, payload);
+    sharedBankCache = null;
+    return { saved: true, id: qId };
+  } catch {
+    // Non-blocking community cache write; never disrupt the kid's learning flow.
+    return { saved: false, id: qId };
+  }
+}
+
+export async function flagSharedQuestionCloud(questionId: string): Promise<void> {
+  if (!questionId.startsWith('sq_')) return;
+  const ref = doc(db, 'questionBank', questionId);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+    const nextFlags = Math.min(100_000, (Number(snap.data().flaggedCount) || 0) + 1);
+    if (nextFlags >= 3) {
+      await updateDoc(ref, { flaggedCount: nextFlags, status: 'hidden' });
+    } else {
+      await updateDoc(ref, { flaggedCount: nextFlags });
+    }
+    sharedBankCache = null;
+  } catch {
+    // Ignore transient flag write errors
+  }
+}
+
+export async function hideSharedQuestionCloud(questionId: string): Promise<void> {
+  if (!questionId.startsWith('sq_')) return;
+  try {
+    await updateDoc(doc(db, 'questionBank', questionId), { status: 'hidden' });
+    sharedBankCache = null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `questionBank/${questionId}`);
   }
 }

@@ -1,6 +1,11 @@
 import type { AppState } from '../types';
 
-const STORAGE_KEY = 'brainspark_grade4_state_v3';
+const GUEST_STORAGE_KEY = 'brainspark_grade4_state_v3';
+
+export function getStorageKey(uid?: string | null): string {
+  const safeUid = uid ? uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128) : '';
+  return safeUid ? `${GUEST_STORAGE_KEY}_u_${safeUid}` : GUEST_STORAGE_KEY;
+}
 
 export function getTodayIso(): string {
   const now = new Date();
@@ -47,11 +52,13 @@ export const DEFAULT_STATE: AppState = {
     status: 'not_started',
     answers: [],
   },
+  leaderboardAvatarId: 'sparky_gold',
+  leaderboardVisible: true,
 };
 
-export function loadAppState(): AppState {
+export function loadAppState(uid?: string | null): AppState {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(getStorageKey(uid));
     if (!raw) return structuredClone(DEFAULT_STATE);
     const parsed = JSON.parse(raw) as Partial<AppState>;
     const today = getTodayIso();
@@ -90,19 +97,25 @@ export function loadAppState(): AppState {
         : { status: 'not_started', answers: [] },
       dailyPlan:
         parsed.dailyPlan && parsed.dailyPlan.date === today ? parsed.dailyPlan : undefined,
+      recentWritingSamples: Array.isArray(parsed.recentWritingSamples)
+        ? parsed.recentWritingSamples.slice(0, 3)
+        : [],
       skillMastery: parsed.skillMastery ?? {},
       customQuizzes: Array.isArray(parsed.customQuizzes) ? parsed.customQuizzes : [],
       missedQuestions: Array.isArray(parsed.missedQuestions) ? parsed.missedQuestions : [],
       flaggedQuestions: Array.isArray(parsed.flaggedQuestions) ? parsed.flaggedQuestions : [],
+      leaderboardVisible: parsed.leaderboardVisible ?? true,
+      leaderboardAvatarId: parsed.leaderboardAvatarId ?? 'sparky_gold',
+      studentNickname: typeof parsed.studentNickname === 'string' ? parsed.studentNickname.slice(0, 24) : undefined,
     };
   } catch {
     return structuredClone(DEFAULT_STATE);
   }
 }
 
-export function saveAppState(state: AppState): void {
+export function saveAppState(state: AppState, uid?: string | null): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    localStorage.setItem(getStorageKey(uid), JSON.stringify(state));
   } catch {
     // Ignore storage quota errors
   }

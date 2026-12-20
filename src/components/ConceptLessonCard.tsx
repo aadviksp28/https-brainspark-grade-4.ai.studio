@@ -1,7 +1,10 @@
 import { useState } from 'react';
 import { ArrowLeft, ArrowRight, BookOpen, CheckCircle2, Play } from 'lucide-react';
 import type { PathwayNode } from '../types';
+import { STORY_PASSAGE_MAP } from '../data/englishPathway';
 import FractionLab from './FractionLab';
+import PlantLab from './PlantLab';
+import StoryPassageCard from './StoryPassageCard';
 
 interface ConceptLessonCardProps {
   node: PathwayNode;
@@ -78,6 +81,18 @@ export default function ConceptLessonCard({
             )}
 
             {slide.model && <FractionLab spec={slide.model} interactive />}
+
+            {slide.passageId && STORY_PASSAGE_MAP[slide.passageId] && (
+              <StoryPassageCard
+                passage={STORY_PASSAGE_MAP[slide.passageId]}
+                highlightIndex={slide.highlightSentenceIdx ?? null}
+                compact
+              />
+            )}
+
+            {slide.plantLabPreview && (
+              <PlantLab scenario={slide.plantLabPreview} interactive previewOnly />
+            )}
 
             {slide.ruleHighlight && (
               <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 font-mono text-sm font-bold text-blue-950 text-center">

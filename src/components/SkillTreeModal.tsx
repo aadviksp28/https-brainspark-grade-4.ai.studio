@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 import type { CoreSubjectId, PathwayNode, SkillMastery } from '../types';
 import { FRACTIONS_PATHWAY_NODES } from '../data/fractionsPathway';
+import { ENGLISH_PATHWAY_NODES } from '../data/englishPathway';
+import { SCIENCE_PATHWAY_NODES } from '../data/sciencePathway';
 import { SKILL_TREE, SUBJECTS } from '../data/questionBank';
 import {
   isPathwayNodeMastered,
@@ -42,9 +44,47 @@ export default function SkillTreeModal({
   onSelectPathwayNode,
   onClose,
 }: SkillTreeModalProps) {
-  const [tab, setTab] = useState<'pathway' | 'skills'>('pathway');
+  const [tab, setTab] = useState<'math' | 'english' | 'evs' | 'skills'>(
+    activeSubject === 'english' || activeSubject === 'evs' ? activeSubject : 'math'
+  );
   const today = getTodayIso();
-  const mathEnrichmentOn = enrichmentEnabled?.math ?? true;
+
+  const pathwayConfig =
+    tab === 'english'
+      ? {
+          nodes: ENGLISH_PATHWAY_NODES,
+          title: 'Reading & Writing Pathway (E1 → E5)',
+          subtitle:
+            'Illustrated stories, clue hunting, evidence highlights, retelling, and gentle rubric writing.',
+          prefix: 'eng-',
+          accent: 'text-violet-600',
+          btnBg: 'bg-violet-600 hover:bg-violet-700',
+          activeBg: 'bg-violet-50/70 border-violet-600 ring-1 ring-violet-600',
+          enrichOn: enrichmentEnabled?.english ?? true,
+        }
+      : tab === 'evs'
+        ? {
+            nodes: SCIENCE_PATHWAY_NODES,
+            title: 'Plants & Photosynthesis Lab (S1 → S5)',
+            subtitle:
+              'Predict, run safe Plant Lab tests, read evidence tables, and explain like a scientist.',
+            prefix: 'sci-',
+            accent: 'text-emerald-600',
+            btnBg: 'bg-emerald-600 hover:bg-emerald-700',
+            activeBg: 'bg-emerald-50/70 border-emerald-600 ring-1 ring-emerald-600',
+            enrichOn: enrichmentEnabled?.evs ?? true,
+          }
+        : {
+            nodes: FRACTIONS_PATHWAY_NODES,
+            title: 'Fractions Mastery Pathway (F1 → F5)',
+            subtitle:
+              'Each step includes a 3-card lesson, interactive model, solo practice, and scheduled review.',
+            prefix: 'frac-',
+            accent: 'text-blue-600',
+            btnBg: 'bg-blue-600 hover:bg-blue-700',
+            activeBg: 'bg-blue-50/70 border-blue-600 ring-1 ring-blue-600',
+            enrichOn: enrichmentEnabled?.math ?? true,
+          };
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4">
@@ -58,30 +98,29 @@ export default function SkillTreeModal({
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
-            <div className="inline-flex rounded-lg bg-slate-200/80 p-0.5 text-xs font-semibold">
-              <button
-                type="button"
-                onClick={() => setTab('pathway')}
-                className={`px-3 py-1.5 rounded-md transition-colors whitespace-nowrap ${
-                  tab === 'pathway'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Fractions Pathway
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('skills')}
-                className={`px-3 py-1.5 rounded-md transition-colors whitespace-nowrap ${
-                  tab === 'skills'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                All 18 Skills
-              </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex flex-wrap rounded-lg bg-slate-200/80 p-0.5 text-xs font-semibold">
+              {(
+                [
+                  { id: 'math', label: 'Fractions' },
+                  { id: 'english', label: 'Reading' },
+                  { id: 'evs', label: 'Plants Lab' },
+                  { id: 'skills', label: 'All 18 Skills' },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTab(item.id)}
+                  className={`px-2.5 py-1.5 rounded-md transition-colors whitespace-nowrap ${
+                    tab === item.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
             </div>
 
             <button
@@ -96,29 +135,27 @@ export default function SkillTreeModal({
         </div>
 
         <div className="p-6 overflow-y-auto flex-1 space-y-6">
-          {tab === 'pathway' ? (
+          {tab !== 'skills' ? (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
                 <div>
                   <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                    <Compass className="w-4 h-4 text-blue-600" />
-                    Fractions Mastery Pathway (F1 → F5)
+                    <Compass className={`w-4 h-4 ${pathwayConfig.accent}`} />
+                    {pathwayConfig.title}
                   </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Each step includes a 3-card lesson, interactive model, solo practice, and scheduled review.
-                  </p>
+                  <p className="text-xs text-slate-500 mt-0.5">{pathwayConfig.subtitle}</p>
                 </div>
                 <span className="text-xs font-semibold text-slate-600">
-                  Core: CBSE/ICSE Grade 4{mathEnrichmentOn ? ' · Enrichment On' : ''}
+                  Core: CBSE/ICSE Grade 4{pathwayConfig.enrichOn ? ' · Enrichment On' : ''}
                 </span>
               </div>
 
               <div className="space-y-3">
-                {FRACTIONS_PATHWAY_NODES.map((node, idx) => {
+                {pathwayConfig.nodes.map((node, idx) => {
                   const stats = skillMastery[node.id];
                   const unlocked = isPathwayNodeUnlocked(
                     node,
-                    FRACTIONS_PATHWAY_NODES,
+                    pathwayConfig.nodes,
                     skillMastery,
                     parentUnlockedNodes
                   );
@@ -152,9 +189,9 @@ export default function SkillTreeModal({
                       <div
                         className={`p-4 rounded-xl border transition-colors flex flex-wrap items-center justify-between gap-4 ${
                           isActive
-                            ? 'bg-blue-50/70 border-blue-600 ring-1 ring-blue-600'
+                            ? pathwayConfig.activeBg
                             : unlocked
-                              ? 'bg-white border-slate-200 hover:border-blue-300'
+                              ? 'bg-white border-slate-200 hover:border-slate-400'
                               : 'bg-slate-50 border-slate-200 opacity-75'
                         }`}
                       >
@@ -166,7 +203,7 @@ export default function SkillTreeModal({
                                 : dueReview
                                   ? 'bg-amber-500 border-amber-500 text-white'
                                   : unlocked
-                                    ? 'bg-blue-600 border-blue-600 text-white'
+                                    ? `${pathwayConfig.btnBg.split(' ')[0]} border-transparent text-white`
                                     : 'bg-slate-200 border-slate-300 text-slate-500'
                             }`}
                           >
@@ -195,15 +232,24 @@ export default function SkillTreeModal({
                             <p className="text-xs text-slate-600 mt-0.5">{node.shortDesc}</p>
                             <div className="flex flex-wrap items-center gap-3 mt-1.5 text-[11px] text-slate-500 tabular-nums">
                               <span>
-                                Independent: <strong className="text-slate-800">{Math.min(indCorrect, node.masteryIndependentTarget)}/{node.masteryIndependentTarget}</strong>
+                                Independent:{' '}
+                                <strong className="text-slate-800">
+                                  {Math.min(indCorrect, node.masteryIndependentTarget)}/
+                                  {node.masteryIndependentTarget}
+                                </strong>
                               </span>
-                              {mathEnrichmentOn && node.enrichmentLabel && (
+                              {pathwayConfig.enrichOn && node.enrichmentLabel && (
                                 <span className="text-violet-700 font-medium">
                                   Optional: {node.enrichmentLabel}
                                 </span>
                               )}
                               {!unlocked && node.prerequisites.length > 0 && (
-                                <span>Unlock after {node.prerequisites.map((p) => p.replace('frac-', '').toUpperCase()).join(', ')}</span>
+                                <span>
+                                  Unlock after{' '}
+                                  {node.prerequisites
+                                    .map((p) => p.replace(pathwayConfig.prefix, '').toUpperCase())
+                                    .join(', ')}
+                                </span>
                               )}
                             </div>
                           </div>
@@ -220,7 +266,7 @@ export default function SkillTreeModal({
                                 }}
                                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold transition-colors whitespace-nowrap"
                               >
-                                <BookOpen className="w-3.5 h-3.5 text-blue-600" />
+                                <BookOpen className={`w-3.5 h-3.5 ${pathwayConfig.accent}`} />
                                 Lesson
                               </button>
                               <button
@@ -230,9 +276,7 @@ export default function SkillTreeModal({
                                   onClose();
                                 }}
                                 className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-white text-xs font-semibold transition-colors whitespace-nowrap ${
-                                  dueReview
-                                    ? 'bg-amber-600 hover:bg-amber-700'
-                                    : 'bg-blue-600 hover:bg-blue-700'
+                                  dueReview ? 'bg-amber-600 hover:bg-amber-700' : pathwayConfig.btnBg
                                 }`}
                               >
                                 <Play className="w-3.5 h-3.5" />

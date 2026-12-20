@@ -10,6 +10,20 @@ import type {
   WorkCheckResult,
 } from '../types';
 
+let activeStudentId: string | null = null;
+
+export function setStudyApiStudentId(uid: string | null): void {
+  activeStudentId = uid;
+}
+
+function buildHeaders(): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (activeStudentId) {
+    headers['x-student-id'] = activeStudentId;
+  }
+  return headers;
+}
+
 export async function checkServerHealth(): Promise<{ ok: boolean; geminiConfigured: boolean }> {
   try {
     const res = await fetch('/api/health');
@@ -32,7 +46,7 @@ export async function requestAdaptiveQuestion(
 ): Promise<QuizQuestion> {
   const res = await fetch('/api/gemini/question', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildHeaders(),
     body: JSON.stringify(params),
     signal,
   });
@@ -49,7 +63,7 @@ export async function requestHintFromCoach(params: {
 }): Promise<string> {
   const res = await fetch('/api/gemini/hint', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildHeaders(),
     body: JSON.stringify(params),
   });
   const data = await res.json();
@@ -69,7 +83,7 @@ export async function requestSparkyReply(params: {
 }): Promise<SparkyReply> {
   const res = await fetch('/api/gemini/bot-chat', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildHeaders(),
     body: JSON.stringify(params),
   });
   const data = await res.json();
@@ -95,7 +109,7 @@ export async function checkScratchpadWork(params: {
 }): Promise<WorkCheckResult> {
   const res = await fetch('/api/gemini/check-work', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildHeaders(),
     body: JSON.stringify(params),
   });
   const data = await res.json();
@@ -112,7 +126,7 @@ export async function evaluateExplanation(params: {
 }): Promise<ExplainResult> {
   const res = await fetch('/api/gemini/explain', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildHeaders(),
     body: JSON.stringify(params),
   });
   const data = await res.json();
@@ -130,7 +144,7 @@ export async function scanWorksheetToQuiz(params: {
 }): Promise<CustomQuiz> {
   const res = await fetch('/api/gemini/worksheet', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildHeaders(),
     body: JSON.stringify(params),
   });
   const data = await res.json();

@@ -230,6 +230,150 @@
         }
       },
       "required": ["ownerId", "questionId", "subject", "topic", "question", "reason", "createdAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "PII-free student competition card for the friends leaderboard (no email, phone, or parent PIN).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "avatarId": {
+          "type": "string",
+          "enum": ["sparky_gold", "sparky_sky", "sparky_mint", "sparky_coral", "sparky_violet", "sparky_amber"]
+        },
+        "xp": {
+          "type": "number"
+        },
+        "totalCorrect": {
+          "type": "number"
+        },
+        "totalAnswered": {
+          "type": "number"
+        },
+        "dayStreak": {
+          "type": "number"
+        },
+        "masteredSkills": {
+          "type": "number"
+        },
+        "bestArcadeScore": {
+          "type": "number"
+        },
+        "visible": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "displayName",
+        "avatarId",
+        "xp",
+        "totalCorrect",
+        "totalAnswered",
+        "dayStreak",
+        "masteredSkills",
+        "bestArcadeScore",
+        "visible",
+        "updatedAt"
+      ]
+    },
+    "SharedQuestion": {
+      "title": "SharedQuestion",
+      "description": "Verified reusable Grade 4 question and answer shared across all signed-in student accounts to minimize Gemini calls.",
+      "type": "object",
+      "properties": {
+        "createdBy": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "subject": {
+          "type": "string",
+          "enum": ["math", "english", "evs"]
+        },
+        "skillId": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "topic": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "difficulty": {
+          "type": "number"
+        },
+        "question": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 600
+        },
+        "passage": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "options": {
+          "type": "array"
+        },
+        "correctIndex": {
+          "type": "number"
+        },
+        "hint": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "workedExample": {
+          "type": "string",
+          "maxLength": 1200
+        },
+        "explanation": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "helpfulCount": {
+          "type": "number"
+        },
+        "flaggedCount": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "hidden"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "createdBy",
+        "subject",
+        "topic",
+        "difficulty",
+        "question",
+        "options",
+        "correctIndex",
+        "hint",
+        "workedExample",
+        "explanation",
+        "helpfulCount",
+        "flaggedCount",
+        "status",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -248,6 +392,14 @@
     "/users/{userId}/flaggedQuestions/{entryId}": {
       "schema": { "$ref": "#/entities/FlaggedQuestion" },
       "description": "Reported questions awaiting parent review."
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "PII-free opt-in student standings for friendly competition among signed-in accounts."
+    },
+    "/questionBank/{questionId}": {
+      "schema": { "$ref": "#/entities/SharedQuestion" },
+      "description": "Reusable community-verified Grade 4 questions shared across student accounts to avoid redundant Gemini API usage."
     }
   }
 }

@@ -13,7 +13,11 @@ export type AnswerMode =
   | 'fraction'
   | 'shade_fraction'
   | 'compare'
-  | 'short_explain';
+  | 'short_explain'
+  | 'evidence_pick'
+  | 'order_steps'
+  | 'rubric_write'
+  | 'predict_observe';
 
 export type QuestionVisualSpec =
   | {
@@ -86,6 +90,92 @@ export interface HintLadder {
   walkthrough: string[];
 }
 
+export interface StoryPassage {
+  id: string;
+  title: string;
+  setting: string;
+  illustration: string;
+  altText: string;
+  sentences: string[];
+  glossary?: Record<string, string>;
+  wordCount: number;
+}
+
+export type SunlightLevel = 'bright' | 'shaded' | 'dark';
+export type WaterLevel = 'dry' | 'just_right' | 'waterlogged';
+export type AirLevel = 'open' | 'sealed';
+
+export interface PlantCondition {
+  sunlight: SunlightLevel;
+  water: WaterLevel;
+  air: AirLevel;
+}
+
+export interface EvidenceTableRow {
+  id: string;
+  plantLabel: string;
+  conditions: string;
+  leafState: string;
+  oxygenBubbles: string;
+  statusTag: string;
+  isHealthy: boolean;
+}
+
+export interface PlantLabScenario {
+  id: string;
+  title: string;
+  controlLabel: string;
+  testLabel: string;
+  controlConditions: PlantCondition;
+  initialTestConditions: PlantCondition;
+  lockedVars?: Array<'sunlight' | 'water' | 'air'>;
+  goalSummary: string;
+  predictionOptions: string[];
+  correctPredictionIndex: number;
+  observationPrompt?: string;
+  evidenceRows?: EvidenceTableRow[];
+  correctEvidenceRowId?: string;
+  mode?: 'explore' | 'fair_test' | 'evidence_table' | 'full_cer';
+}
+
+export interface RubricRule {
+  ideaLabel: string;
+  ideaHint: string;
+  ideaKeywords: string[];
+  clueLabel: string;
+  clueHint: string;
+  clueKeywords: string[];
+  sentenceLabel: string;
+  sentenceHint: string;
+  minWords: number;
+  requireCapAndPunctuation: boolean;
+  encouragingModel: string;
+}
+
+export interface RubricCheckItem {
+  id: 'idea' | 'clue' | 'sentence';
+  label: string;
+  met: boolean;
+  note: string;
+}
+
+export interface RubricCheckResult {
+  score: 0 | 1 | 2 | 3;
+  passed: boolean;
+  headline: string;
+  nextStep: string;
+  items: RubricCheckItem[];
+}
+
+export interface WritingSample {
+  id: string;
+  nodeId: string;
+  prompt: string;
+  response: string;
+  score: 0 | 1 | 2 | 3;
+  createdAt: string;
+}
+
 export interface PathwayLessonSlide {
   step: 1 | 2 | 3;
   kind: 'concrete' | 'pictorial' | 'abstract';
@@ -93,6 +183,9 @@ export interface PathwayLessonSlide {
   body: string;
   exampleCaption?: string;
   model?: FractionModelSpec;
+  passageId?: string;
+  highlightSentenceIdx?: number;
+  plantLabPreview?: PlantLabScenario;
   ruleHighlight?: string;
 }
 
@@ -149,6 +242,14 @@ export interface QuizQuestion {
   topic: string;
   difficulty: DifficultyLevel;
   passage?: string;
+  passageId?: string;
+  evidenceSentenceIndex?: number; // 0-based index in StoryPassage.sentences
+  evidenceRows?: EvidenceTableRow[];
+  correctEvidenceRowId?: string;
+  orderItems?: Array<{ id: string; text: string }>;
+  correctOrder?: string[];
+  rubric?: RubricRule;
+  plantLab?: PlantLabScenario;
   visual?: QuestionVisualSpec;
   fractionModel?: FractionModelSpec;
   question: string;
@@ -262,6 +363,28 @@ export interface DailyPlanState {
   items: DailyPlanItem[];
 }
 
+export type LeaderboardAvatarId =
+  | 'sparky_gold'
+  | 'sparky_sky'
+  | 'sparky_mint'
+  | 'sparky_coral'
+  | 'sparky_violet'
+  | 'sparky_amber';
+
+export interface LeaderboardEntry {
+  ownerId: string;
+  displayName: string;
+  avatarId: LeaderboardAvatarId;
+  xp: number;
+  totalCorrect: number;
+  totalAnswered: number;
+  dayStreak: number;
+  masteredSkills: number;
+  bestArcadeScore: number;
+  visible: boolean;
+  updatedAt: string;
+}
+
 export interface AppState {
   xp: number;
   totalAnswered: number;
@@ -289,4 +412,9 @@ export interface AppState {
   parentUnlockedNodes?: string[];
   diagnostic?: DiagnosticState;
   dailyPlan?: DailyPlanState;
+  recentWritingSamples?: WritingSample[];
+  // Optional student competition profile (local prefs; synced safely to PII-free /leaderboard)
+  studentNickname?: string;
+  leaderboardAvatarId?: LeaderboardAvatarId;
+  leaderboardVisible?: boolean;
 }
