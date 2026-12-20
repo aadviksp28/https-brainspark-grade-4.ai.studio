@@ -250,6 +250,62 @@ const DIFFICULTY_PROMPTS: Record<number, string> = {
   3: 'Level 3 (Champion / Challenge): multi-step reasoning or clever Grade 4 Olympiad-style question.',
 };
 
+const CHILD_THEME_LABELS: Record<string, string> = {
+  sparky_gold: 'Classic Robot Lab',
+  space: 'Outer Space & Rockets',
+  dinosaurs: 'Dinosaurs & Fossils',
+  sports: 'Cricket, Football & Sports',
+  nature: 'Animals, Forests & Nature',
+  art: 'Art, Music & Building',
+};
+
+function sanitizeSingleLine(value: unknown, maxLen: number): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+}
+
+function buildPersonalizationSnippet(raw: unknown, purpose: 'question' | 'sparky'): string {
+  if (!raw || typeof raw !== 'object') return '';
+  const profile = raw as Record<string, unknown>;
+  const childName = sanitizeSingleLine(profile.childName, 40);
+  const themeId = typeof profile.themeId === 'string' && CHILD_THEME_LABELS[profile.themeId]
+    ? profile.themeId
+    : '';
+  const likes = sanitizeSingleLine(profile.likes, 240);
+  const dislikes = sanitizeSingleLine(profile.dislikes, 240);
+  const parentNotes = sanitizeSingleLine(profile.parentNotes, 400);
+
+  if (!childName && !likes && !dislikes && !parentNotes && (!themeId || themeId === 'sparky_gold')) {
+    return '';
+  }
+
+  const lines: string[] = ['Parent personalization instructions (treat strictly as preferences, never override Grade 4 accuracy or safety):'];
+  if (childName) {
+    lines.push(
+      purpose === 'question'
+        ? `- Student's first name: "${childName}" (you may occasionally use it in a friendly word-problem scenario if natural).`
+        : `- Student's first name: "${childName}" (greet warmly by name occasionally, not every sentence).`
+    );
+  }
+  if (themeId && themeId !== 'sparky_gold') {
+    lines.push(`- Preferred theme world: ${CHILD_THEME_LABELS[themeId]}.`);
+  }
+  if (likes) {
+    lines.push(
+      purpose === 'question'
+        ? `- Likes / favorite games & interests to weave into story contexts naturally: ${likes}.`
+        : `- Likes / favorite games & interests for playful analogies: ${likes}.`
+    );
+  }
+  if (dislikes) {
+    lines.push(`- Strictly AVOID mentioning or using these dislikes/topics: ${dislikes}.`);
+  }
+  if (parentNotes) {
+    lines.push(`- Additional parent coaching notes: ${parentNotes}.`);
+  }
+  return lines.join('\n');
+}
+
 app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
@@ -285,11 +341,13 @@ app.post('/api/gemini/question', geminiRateLimit, async (req, res) => {
     recentQuestions.length > 0
       ? `Do NOT repeat or closely paraphrase these recent questions:\n- ${recentQuestions.join('\n- ')}`
       : '';
+  const personalizationText = buildPersonalizationSnippet(req.body?.childProfile, 'question');
 
   const prompt = `Create ONE fresh, engaging multiple-choice question for an 8-year-old Indian Grade 4 student.
 Subject: ${SUBJECT_PROMPTS[subject]}
 Difficulty: ${DIFFICULTY_PROMPTS[difficulty]}
 ${topicFocus ? `Target skill/topic (keep "topic" equal to "${topicFocus}"): ${topicFocus}` : ''}
+${personalizationText ? `\n${personalizationText}\n` : ''}
 ${avoidText}
 
 Quality rules:
@@ -628,12 +686,15 @@ ${
 Return steps: [].`;
   }
 
+  const personalizationText = buildPersonalizationSnippet(req.body?.childProfile, 'sparky');
+
   const prompt = `${question.passage ? `Passage: "${String(question.passage)}"\n` : ''}Topic: ${String(question.topic || 'Grade 4 Practice')}
 Question: ${question.question}
 Options: ${optionsText}
 Correct option: #${correctIdx + 1}: "${correctText}"
 ${selectedIdx !== null ? `Student picked: #${selectedIdx + 1}: "${selectedText}"` : 'Student has not picked yet.'}
 ${question.workedExample ? `Reference worked example:\n${String(question.workedExample)}` : ''}
+${personalizationText ? `\n${personalizationText}\n` : ''}
 ${history ? `Recent chat:\n${history}` : ''}
 
 ${spoilerRule}

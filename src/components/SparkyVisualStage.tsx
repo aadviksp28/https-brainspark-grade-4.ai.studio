@@ -8,17 +8,20 @@ import {
   Eye,
   Leaf,
   Lightbulb,
+  Pause,
   Play,
   Sparkles,
   Sun,
   Wind,
 } from 'lucide-react';
-import type { FractionModelSpec, QuizQuestion } from '../types';
+import type { ChildThemeId, FractionModelSpec, QuizQuestion } from '../types';
 import { STORY_PASSAGE_MAP } from '../data/englishPathway';
 import { simulatePlantLab } from '../utils/learning';
+import ArrayLab from './ArrayLab';
 
 interface SparkyVisualStageProps {
   question: QuizQuestion | null;
+  themeId?: ChildThemeId;
   maxRungUsed: 0 | 1 | 2 | 3 | 4;
   submitted: boolean;
   isCorrect: boolean;
@@ -491,6 +494,7 @@ function PlantScienceProjector({
 
 export default function SparkyVisualStage({
   question,
+  themeId = 'sparky_gold',
   maxRungUsed,
   submitted,
   isCorrect,
@@ -500,6 +504,7 @@ export default function SparkyVisualStage({
   onSpeakStep,
 }: SparkyVisualStageProps) {
   const [stepCursor, setStepCursor] = useState(0);
+  const [autoPlaying, setAutoPlaying] = useState(false);
 
   // Follow newly revealed walkthrough steps automatically
   useEffect(() => {
@@ -507,8 +512,32 @@ export default function SparkyVisualStage({
       setStepCursor(revealedStepCount - 1);
     } else {
       setStepCursor(0);
+      setAutoPlaying(false);
     }
   }, [revealedStepCount, question?.id]);
+
+  // Animated step-by-step playback (respects prefers-reduced-motion)
+  useEffect(() => {
+    if (!autoPlaying) return;
+    if (typeof window === 'undefined') return;
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) {
+      setAutoPlaying(false);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setStepCursor((cur) => {
+        if (cur < revealedStepCount - 1) return cur + 1;
+        if (revealedStepCount < walkthroughSteps.length) {
+          onRevealNextStep();
+          return cur;
+        }
+        setAutoPlaying(false);
+        return cur;
+      });
+    }, 1800);
+    return () => window.clearInterval(timer);
+  }, [autoPlaying, onRevealNextStep, revealedStepCount, walkthroughSteps.length]);
 
   const revealFull = submitted || maxRungUsed >= 4;
   const revealLevel: 'structure' | 'step' | 'full' = revealFull
@@ -544,6 +573,30 @@ export default function SparkyVisualStage({
     // 1. Fraction lab model
     if (question.fractionModel) {
       return <FractionProjector model={question.fractionModel} revealLevel={revealLevel} />;
+    }
+
+    // 1b. Animated Multiplication Array / Equal Groups / Fair Sharing Projector
+    if (question.arrayModel) {
+      const animCount =
+        revealFull
+          ? null
+          : question.arrayModel.mode === 'array'
+            ? Math.min(question.arrayModel.rows, Math.max(1, stepCursor + 1 + (maxRungUsed >= 2 ? 1 : 0)))
+            : question.arrayModel.mode === 'groups'
+              ? Math.min(question.arrayModel.groups, Math.max(1, stepCursor + 1 + (maxRungUsed >= 2 ? 1 : 0)))
+              : Math.min(
+                  Math.floor(question.arrayModel.total / question.arrayModel.groups),
+                  stepCursor + (maxRungUsed >= 2 ? 1 : 0)
+                );
+      return (
+        <ArrayLab
+          spec={question.arrayModel}
+          themeId={themeId}
+          interactive={false}
+          compact
+          highlightCount={animCount}
+        />
+      );
     }
 
     // 2. Compare fractions visual
@@ -963,6 +1016,25 @@ export default function SparkyVisualStage({
                 >
                   <Play className="w-3 h-3" />
                   Say
+                </button>
+              )}
+              {walkthroughSteps.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!autoPlaying && stepCursor >= walkthroughSteps.length - 1) {
+                      setStepCursor(0);
+                    }
+                    setAutoPlaying((v) => !v);
+                  }}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold ${
+                    autoPlaying
+                      ? 'bg-amber-100 text-amber-900'
+                      : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                  }`}
+                >
+                  {autoPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                  {autoPlaying ? 'Pause' : 'Animate'}
                 </button>
               )}
             </div>

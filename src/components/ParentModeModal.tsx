@@ -6,27 +6,46 @@ import {
   BarChart3,
   CheckCircle2,
   Cloud,
+  Compass,
   Database,
   FileText,
   Flag,
+  Heart,
+  Leaf,
   Lock,
   LogOut,
+  Palette,
   Play,
   Printer,
+  Rocket,
   RotateCcw,
+  Sparkles,
   Trash2,
+  Trophy,
   Unlock,
   Upload,
   X,
 } from 'lucide-react';
-import type { AppState, CoreSubjectId, CustomQuiz } from '../types';
+import type { AppState, ChildProfile, ChildThemeId, CoreSubjectId, CustomQuiz } from '../types';
 import { FRACTIONS_PATHWAY_NODES } from '../data/fractionsPathway';
+import { MULT_DIV_PATHWAY_NODES } from '../data/multDivPathway';
 import { ENGLISH_PATHWAY_NODES } from '../data/englishPathway';
 import { SCIENCE_PATHWAY_NODES } from '../data/sciencePathway';
+import { GARDEN_PROJECT_ID } from '../data/gardenProject';
 import { SKILL_TREE } from '../data/questionBank';
 import { scanWorksheetToQuiz } from '../services/studyApi';
-import { getRetentionLabel } from '../utils/learning';
+import { getRetentionLabel, isPathwayNodeMastered, isReviewDue } from '../utils/learning';
 import { getTodayIso } from '../utils/storage';
+import { SPARKY_THEME_META } from './SparkyRobot';
+
+const THEME_ICONS: Record<ChildThemeId, typeof Sparkles> = {
+  sparky_gold: Sparkles,
+  space: Rocket,
+  dinosaurs: Compass,
+  sports: Trophy,
+  nature: Leaf,
+  art: Palette,
+};
 
 interface CompressedImage {
   name: string;
@@ -89,6 +108,7 @@ interface ParentModeModalProps {
   onClearFlagged: (entryId: string) => void;
   onClearMissed: (entryId: string) => void;
   onPinUpdated: (pin: string) => void;
+  onSaveChildProfile?: (profile: ChildProfile) => void;
   sharedBankCount?: { math: number; english: number; evs: number; total: number };
   onRefreshSharedBank?: () => Promise<void>;
 }
@@ -110,16 +130,17 @@ export default function ParentModeModal({
   onClearFlagged,
   onClearMissed,
   onPinUpdated,
+  onSaveChildProfile,
   sharedBankCount = { math: 0, english: 0, evs: 0, total: 0 },
   onRefreshSharedBank,
 }: ParentModeModalProps) {
   const [unlocked, setUnlocked] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'scanner' | 'review' | 'settings'>(
-    'dashboard'
-  );
-  const [reportPathway, setReportPathway] = useState<CoreSubjectId>('math');
+  const [activeTab, setActiveTab] = useState<
+    'dashboard' | 'personalize' | 'scanner' | 'review' | 'settings'
+  >('dashboard');
+  const [reportPathway, setReportPathway] = useState<'math' | 'multdiv' | 'english' | 'evs'>('math');
 
   // Scanner state
   const [quizTitle, setQuizTitle] = useState('');
@@ -131,6 +152,16 @@ export default function ParentModeModal({
 
   // Reset confirmation
   const [confirmingReset, setConfirmingReset] = useState(false);
+
+  // Child personalization form
+  const [childName, setChildName] = useState(state.childProfile?.childName ?? '');
+  const [themeId, setThemeId] = useState<ChildThemeId>(
+    state.childProfile?.themeId ?? 'sparky_gold'
+  );
+  const [likes, setLikes] = useState(state.childProfile?.likes ?? '');
+  const [dislikes, setDislikes] = useState(state.childProfile?.dislikes ?? '');
+  const [parentNotes, setParentNotes] = useState(state.childProfile?.parentNotes ?? '');
+  const [profileSavedMsg, setProfileSavedMsg] = useState('');
 
   // PIN settings
   const [newPin, setNewPin] = useState('');
@@ -206,7 +237,28 @@ export default function ParentModeModal({
     onPinUpdated(newPin);
     setNewPin('');
     setConfirmPin('');
-    setPinSavedMsg('Parent PIN updated.');
+    setPinSavedMsg('4-digit Parent PIN updated for this account.');
+  };
+
+  const handleSaveProfile = (e: FormEvent) => {
+    e.preventDefault();
+    const cleaned: ChildProfile = {
+      ...(childName.trim() ? { childName: childName.trim().slice(0, 40) } : {}),
+      themeId,
+      likes: likes.trim().slice(0, 240),
+      dislikes: dislikes.trim().slice(0, 240),
+      parentNotes: parentNotes.trim().slice(0, 400),
+    };
+    if (onSaveChildProfile) {
+      onSaveChildProfile(cleaned);
+    } else {
+      onUpdateState((prev) => ({ ...prev, childProfile: cleaned }));
+    }
+    setProfileSavedMsg(
+      user
+        ? 'Saved privately to this Google account! Sparky and new AI questions will use it.'
+        : 'Saved on this device! Sign in with Google to keep it synced across devices.'
+    );
   };
 
   const handlePrintRevision = () => {
@@ -266,7 +318,7 @@ export default function ParentModeModal({
           <form onSubmit={handlePinSubmit} className="p-10 max-w-sm mx-auto w-full text-center">
             <h3 className="text-2xl font-bold text-slate-900 mb-1">Enter 4-digit PIN</h3>
             <p className="text-sm text-slate-500 mb-6">
-              Default PIN is 1234. Change it in Settings after unlocking.
+              Default PIN is 1234. Change it in <strong>Child &amp; PIN</strong> after unlocking.
             </p>
             <input
               type="password"
@@ -297,6 +349,7 @@ export default function ParentModeModal({
               {(
                 [
                   { id: 'dashboard', label: 'Mastery Dashboard', icon: BarChart3 },
+                  { id: 'personalize', label: 'Child & PIN', icon: Heart },
                   {
                     id: 'scanner',
                     label: `Worksheets (${state.customQuizzes.length})`,
@@ -307,7 +360,7 @@ export default function ParentModeModal({
                     label: `Revision & Flags (${state.missedQuestions.length + state.flaggedQuestions.length})`,
                     icon: Flag,
                   },
-                  { id: 'settings', label: 'Cloud & PIN', icon: Cloud },
+                  { id: 'settings', label: 'Cloud & DB', icon: Cloud },
                 ] as const
               ).map((tab) => {
                 const Icon = tab.icon;
@@ -361,7 +414,82 @@ export default function ParentModeModal({
                     </div>
                   </div>
 
-                  {/* Independent Mastery & Retention Report (All 3 Pathways) */}
+                  {/* Weekly Progress & Retention Summary */}
+                  {(() => {
+                    const today = getTodayIso();
+                    const allNodes = [
+                      ...FRACTIONS_PATHWAY_NODES,
+                      ...MULT_DIV_PATHWAY_NODES,
+                      ...ENGLISH_PATHWAY_NODES,
+                      ...SCIENCE_PATHWAY_NODES,
+                    ];
+                    let retainedCount = 0;
+                    let dueCount = 0;
+                    let reteachCount = 0;
+                    let masteredCount = 0;
+                    let soloTotal = 0;
+                    let soloCorrect = 0;
+                    let assistedTotal = 0;
+                    for (const node of allNodes) {
+                      const stats = state.skillMastery[node.id];
+                      const ret = getRetentionLabel(stats, today);
+                      if (ret.tone === 'retained') retainedCount += 1;
+                      if (ret.tone === 'due' || isReviewDue(stats?.nextReviewAt, today)) dueCount += 1;
+                      if (ret.tone === 'reteach') reteachCount += 1;
+                      if (isPathwayNodeMastered(node, stats)) masteredCount += 1;
+                      soloTotal += stats?.independentAttempts ?? 0;
+                      soloCorrect += stats?.independentCorrect ?? 0;
+                      assistedTotal += stats?.assistedAttempts ?? 0;
+                    }
+                    const projectDone = Boolean(state.skillMastery[GARDEN_PROJECT_ID]?.lessonCompleted);
+                    const totalTries = soloTotal + assistedTotal;
+                    const soloShare = totalTries > 0 ? Math.round((soloTotal / totalTries) * 100) : 0;
+                    return (
+                      <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h3 className="text-sm font-bold text-slate-900">
+                              Weekly Progress &amp; Retention Summary
+                            </h3>
+                            <p className="text-xs text-slate-500">
+                              Across Fractions, Multiply &amp; Divide, Reading, and Plants Lab.
+                            </p>
+                          </div>
+                          <span className={`text-xs font-semibold ${projectDone ? 'text-emerald-700' : 'text-slate-600'}`}>
+                            Garden Project: {projectDone ? 'Completed' : 'Ready to start'}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+                          <div className="p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200/70">
+                            <p className="text-[11px] font-medium text-emerald-800">Retained (7d+)</p>
+                            <p className="text-lg font-bold text-emerald-950 tabular-nums">{retainedCount}</p>
+                            <p className="text-[11px] text-emerald-700">{masteredCount}/{allNodes.length} mastered</p>
+                          </div>
+                          <div className="p-2.5 rounded-lg bg-amber-50/70 border border-amber-200/70">
+                            <p className="text-[11px] font-medium text-amber-800">Due Today</p>
+                            <p className="text-lg font-bold text-amber-950 tabular-nums">{dueCount}</p>
+                            <p className="text-[11px] text-amber-700">Spaced review queue</p>
+                          </div>
+                          <div className="p-2.5 rounded-lg bg-rose-50/70 border border-rose-200/70">
+                            <p className="text-[11px] font-medium text-rose-800">Needs Re-teach</p>
+                            <p className="text-lg font-bold text-rose-950 tabular-nums">{reteachCount}</p>
+                            <p className="text-[11px] text-rose-700">Short refresher helps</p>
+                          </div>
+                          <div className="p-2.5 rounded-lg bg-blue-50/70 border border-blue-200/70">
+                            <p className="text-[11px] font-medium text-blue-800">Solo vs. Assisted</p>
+                            <p className="text-lg font-bold text-blue-950 tabular-nums">
+                              {totalTries > 0 ? `${soloShare}% solo` : '—'}
+                            </p>
+                            <p className="text-[11px] text-blue-700 tabular-nums">
+                              {soloCorrect}/{soloTotal} solo · {assistedTotal} hinted
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Independent Mastery & Retention Report (All 4 Pathways) */}
                   <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
@@ -372,10 +500,11 @@ export default function ParentModeModal({
                           Tracks solo unassisted wins separately from Sparky hint-assisted attempts.
                         </p>
                       </div>
-                      <div className="inline-flex rounded-lg bg-slate-200/80 p-0.5 text-[11px] font-semibold">
+                      <div className="inline-flex flex-wrap rounded-lg bg-slate-200/80 p-0.5 text-[11px] font-semibold">
                         {(
                           [
                             { id: 'math', label: 'Fractions' },
+                            { id: 'multdiv', label: 'Multiply & Divide' },
                             { id: 'english', label: 'Reading' },
                             { id: 'evs', label: 'Plants Lab' },
                           ] as const
@@ -417,7 +546,9 @@ export default function ParentModeModal({
                             ? ENGLISH_PATHWAY_NODES
                             : reportPathway === 'evs'
                               ? SCIENCE_PATHWAY_NODES
-                              : FRACTIONS_PATHWAY_NODES
+                              : reportPathway === 'multdiv'
+                                ? MULT_DIV_PATHWAY_NODES
+                                : FRACTIONS_PATHWAY_NODES
                           ).map((node) => {
                             const stats = state.skillMastery[node.id];
                             const indAtt = stats?.independentAttempts ?? 0;
@@ -646,6 +777,238 @@ export default function ParentModeModal({
                     )}
                   </div>
                 </>
+              )}
+
+              {activeTab === 'personalize' && (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                  {/* Child Personalization Form */}
+                  <form onSubmit={handleSaveProfile} className="lg:col-span-8 space-y-5">
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900">
+                        Personalize Sparky &amp; Questions for Your Child
+                      </h3>
+                      <p className="text-xs text-slate-600 mt-1">
+                        Stored privately inside this account only—never shared on the leaderboard or public question bank.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label
+                          htmlFor="child-name-input"
+                          className="block text-xs font-bold text-slate-700 mb-1.5"
+                        >
+                          Child’s First Name (optional)
+                        </label>
+                        <input
+                          id="child-name-input"
+                          type="text"
+                          maxLength={40}
+                          value={childName}
+                          onChange={(e) => {
+                            setChildName(e.target.value);
+                            setProfileSavedMsg('');
+                          }}
+                          placeholder="e.g., Aadvik"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:border-blue-600 focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="p-3 rounded-xl bg-sky-50 border border-sky-200 flex items-center gap-3">
+                        <div className={`w-9 h-9 rounded-lg bg-gradient-to-br ${SPARKY_THEME_META[themeId].swatch} shrink-0 border border-white shadow-xs`} />
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 truncate">
+                            {SPARKY_THEME_META[themeId].label}
+                          </p>
+                          <p className="text-[11px] text-slate-600 truncate">
+                            {SPARKY_THEME_META[themeId].description}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div>
+                      <p className="text-xs font-bold text-slate-700 mb-2">
+                        Sparky’s Look &amp; Theme World
+                      </p>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                        {(Object.keys(SPARKY_THEME_META) as ChildThemeId[]).map((id) => {
+                          const meta = SPARKY_THEME_META[id];
+                          const Icon = THEME_ICONS[id];
+                          const active = themeId === id;
+                          return (
+                            <button
+                              key={id}
+                              type="button"
+                              onClick={() => {
+                                setThemeId(id);
+                                setProfileSavedMsg('');
+                              }}
+                              className={`text-left p-2.5 rounded-xl border-2 transition-colors flex items-center gap-2.5 ${
+                                active
+                                  ? 'border-blue-600 bg-blue-50/70'
+                                  : 'border-slate-200 bg-white hover:border-slate-300'
+                              }`}
+                            >
+                              <span
+                                className={`w-8 h-8 rounded-lg bg-gradient-to-br ${meta.swatch} text-white flex items-center justify-center shrink-0 shadow-xs`}
+                              >
+                                <Icon className="w-4 h-4" />
+                              </span>
+                              <span className="min-w-0">
+                                <span className="block text-xs font-bold text-slate-900 truncate">
+                                  {meta.label}
+                                </span>
+                                <span className="block text-[10px] text-slate-500 truncate">
+                                  {meta.badgeText}
+                                </span>
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="child-likes-input"
+                        className="block text-xs font-bold text-slate-700 mb-1.5"
+                      >
+                        Likes, Hobbies &amp; Favorite Games
+                      </label>
+                      <textarea
+                        id="child-likes-input"
+                        rows={2}
+                        maxLength={240}
+                        value={likes}
+                        onChange={(e) => {
+                          setLikes(e.target.value);
+                          setProfileSavedMsg('');
+                        }}
+                        placeholder="e.g., Cricket, building block games, dinosaurs, rockets, mangoes, drawing..."
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm focus:border-blue-600 focus:outline-none resize-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="child-dislikes-input"
+                        className="block text-xs font-bold text-slate-700 mb-1.5"
+                      >
+                        Dislikes or Topics to Avoid
+                      </label>
+                      <textarea
+                        id="child-dislikes-input"
+                        rows={2}
+                        maxLength={240}
+                        value={dislikes}
+                        onChange={(e) => {
+                          setDislikes(e.target.value);
+                          setProfileSavedMsg('');
+                        }}
+                        placeholder="e.g., Scary bugs, spiders, boring bank/loan problems..."
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm focus:border-blue-600 focus:outline-none resize-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="child-notes-input"
+                        className="block text-xs font-bold text-slate-700 mb-1.5"
+                      >
+                        Additional Instructions for Sparky &amp; Questions
+                      </label>
+                      <textarea
+                        id="child-notes-input"
+                        rows={3}
+                        maxLength={400}
+                        value={parentNotes}
+                        onChange={(e) => {
+                          setParentNotes(e.target.value);
+                          setProfileSavedMsg('');
+                        }}
+                        placeholder="e.g., Loves short stories and visual analogies; gets frustrated by huge sentences; encourage step-by-step checks in fractions..."
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm focus:border-blue-600 focus:outline-none resize-none"
+                      />
+                    </div>
+
+                    {profileSavedMsg && (
+                      <p className="text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                        {profileSavedMsg}
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button
+                        type="submit"
+                        className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors"
+                      >
+                        Save Personalization
+                      </button>
+                      <span className="text-[11px] text-slate-500">
+                        {childName || likes || parentNotes
+                          ? 'Used for Sparky tone, theme graphics & fresh AI questions.'
+                          : 'Fill in any fields you like—all optional.'}
+                      </span>
+                    </div>
+                  </form>
+
+                  {/* 4-Digit Parental PIN Editor */}
+                  <div className="lg:col-span-4">
+                    <form
+                      onSubmit={handleChangePin}
+                      className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-4"
+                    >
+                      <div>
+                        <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                          <Lock className="w-4 h-4 text-slate-700" />
+                          Change 4-Digit PIN
+                        </h3>
+                        <p className="text-xs text-slate-600 mt-1">
+                          Simple 4-digit passcode to unlock Parent Mode for this account. Default PIN is <strong>1234</strong>.
+                        </p>
+                      </div>
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={4}
+                        value={newPin}
+                        onChange={(e) => {
+                          setNewPin(e.target.value.replace(/\D/g, ''));
+                          setPinSaveErr('');
+                          setPinSavedMsg('');
+                        }}
+                        placeholder="New 4-digit PIN"
+                        className="keycap w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-sm tracking-[0.35em] focus:border-blue-600 focus:outline-none"
+                      />
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={4}
+                        value={confirmPin}
+                        onChange={(e) => {
+                          setConfirmPin(e.target.value.replace(/\D/g, ''));
+                          setPinSaveErr('');
+                          setPinSavedMsg('');
+                        }}
+                        placeholder="Confirm new PIN"
+                        className="keycap w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-sm tracking-[0.35em] focus:border-blue-600 focus:outline-none"
+                      />
+                      {pinSaveErr && (
+                        <p className="text-xs font-semibold text-rose-700">{pinSaveErr}</p>
+                      )}
+                      {pinSavedMsg && (
+                        <p className="text-xs font-semibold text-emerald-700">{pinSavedMsg}</p>
+                      )}
+                      <button
+                        type="submit"
+                        className="w-full px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold transition-colors"
+                      >
+                        Save 4-Digit PIN
+                      </button>
+                    </form>
+                  </div>
+                </div>
               )}
 
               {activeTab === 'scanner' && (

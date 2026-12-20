@@ -1,4 +1,5 @@
 import type {
+  ChildProfile,
   CoreSubjectId,
   CustomQuiz,
   DifficultyLevel,
@@ -41,6 +42,7 @@ export async function requestAdaptiveQuestion(
     skillId?: string;
     topicFocus?: string;
     recentQuestions: string[];
+    childProfile?: ChildProfile;
   },
   signal?: AbortSignal
 ): Promise<QuizQuestion> {
@@ -80,6 +82,7 @@ export async function requestSparkyReply(params: {
   history?: Pick<SparkyMessage, 'role' | 'text'>[];
   submitted: boolean;
   selectedOptionIndex?: number | null;
+  childProfile?: ChildProfile;
 }): Promise<SparkyReply> {
   const res = await fetch('/api/gemini/bot-chat', {
     method: 'POST',

@@ -83,6 +83,32 @@ export type FractionModelSpec =
       label?: string;
     };
 
+export type ArrayModelSpec =
+  | {
+      mode: 'array';
+      rows: number;
+      cols: number;
+      itemLabel?: string;
+      highlightSplitCol?: number;
+      label?: string;
+    }
+  | {
+      mode: 'groups';
+      groups: number;
+      perGroup: number;
+      groupLabel?: string;
+      itemLabel?: string;
+      label?: string;
+    }
+  | {
+      mode: 'sharing';
+      total: number;
+      groups: number;
+      trayLabel?: string;
+      itemLabel?: string;
+      label?: string;
+    };
+
 export interface HintLadder {
   visualNudge: string;
   strategyClue: string;
@@ -183,6 +209,7 @@ export interface PathwayLessonSlide {
   body: string;
   exampleCaption?: string;
   model?: FractionModelSpec;
+  arrayModel?: ArrayModelSpec;
   passageId?: string;
   highlightSentenceIdx?: number;
   plantLabPreview?: PlantLabScenario;
@@ -252,6 +279,7 @@ export interface QuizQuestion {
   plantLab?: PlantLabScenario;
   visual?: QuestionVisualSpec;
   fractionModel?: FractionModelSpec;
+  arrayModel?: ArrayModelSpec;
   question: string;
   options: string[];
   correctIndex: number;
@@ -350,7 +378,7 @@ export interface DiagnosticState {
 
 export interface DailyPlanItem {
   id: string;
-  type: 'pathway' | 'review' | 'english' | 'science';
+  type: 'pathway' | 'review' | 'english' | 'science' | 'project';
   subject: CoreSubjectId;
   targetId: string | null;
   label: string;
@@ -385,6 +413,22 @@ export interface LeaderboardEntry {
   updatedAt: string;
 }
 
+export type ChildThemeId =
+  | 'sparky_gold'
+  | 'space'
+  | 'dinosaurs'
+  | 'sports'
+  | 'nature'
+  | 'art';
+
+export interface ChildProfile {
+  childName?: string;
+  themeId: ChildThemeId;
+  likes: string;
+  dislikes: string;
+  parentNotes: string;
+}
+
 export interface AppState {
   xp: number;
   totalAnswered: number;
@@ -417,4 +461,6 @@ export interface AppState {
   studentNickname?: string;
   leaderboardAvatarId?: LeaderboardAvatarId;
   leaderboardVisible?: boolean;
+  // Private parent personalization profile (synced strictly inside /users/{userId})
+  childProfile?: ChildProfile;
 }

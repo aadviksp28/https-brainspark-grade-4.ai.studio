@@ -25,6 +25,8 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import type {
   AppState,
+  ChildProfile,
+  ChildThemeId,
   CoreSubjectId,
   CustomQuiz,
   DifficultyLevel,
@@ -214,6 +216,30 @@ function buildLeaderboardPayload(userId: string, state: AppState, fallbackName?:
   };
 }
 
+const VALID_CHILD_THEMES: ChildThemeId[] = [
+  'sparky_gold',
+  'space',
+  'dinosaurs',
+  'sports',
+  'nature',
+  'art',
+];
+
+function sanitizeChildProfile(profile?: ChildProfile): ChildProfile {
+  const themeId: ChildThemeId = VALID_CHILD_THEMES.includes(profile?.themeId as ChildThemeId)
+    ? (profile!.themeId as ChildThemeId)
+    : 'sparky_gold';
+  const out: ChildProfile = {
+    themeId,
+    likes: String(profile?.likes || '').trim().slice(0, 240),
+    dislikes: String(profile?.dislikes || '').trim().slice(0, 240),
+    parentNotes: String(profile?.parentNotes || '').trim().slice(0, 400),
+  };
+  const name = String(profile?.childName || '').trim().slice(0, 40);
+  if (name) out.childName = name;
+  return out;
+}
+
 function buildProgressPayload(userId: string, state: AppState, displayName?: string) {
   const trimmedSkillMap: Record<string, Record<string, unknown>> = {};
   const entries = Object.entries(state.skillMastery).slice(0, 40);
@@ -277,6 +303,7 @@ function buildProgressPayload(userId: string, state: AppState, displayName?: str
       patternDash: Math.max(0, Math.min(100_000, Math.round(state.highScores.patternDash))),
     },
     skillMastery: trimmedSkillMap,
+    childProfile: sanitizeChildProfile(state.childProfile),
   };
 }
 
@@ -309,6 +336,9 @@ export async function loadCloudBundle(userId: string): Promise<{
         difficultyBySubject: data.difficultyBySubject,
         highScores: data.highScores,
         skillMastery: data.skillMastery || {},
+        ...(data.childProfile && typeof data.childProfile === 'object'
+          ? { childProfile: sanitizeChildProfile(data.childProfile as ChildProfile) }
+          : {}),
       };
     } else {
       knownUserDocs.delete(userId);
@@ -516,6 +546,21 @@ export async function saveParentPinCloud(userId: string, pin: string): Promise<v
   try {
     await updateDoc(doc(db, 'users', userId), {
       parentPin: pin,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function saveChildProfileCloud(
+  userId: string,
+  profile: ChildProfile
+): Promise<void> {
+  const path = `users/${userId}`;
+  try {
+    await updateDoc(doc(db, 'users', userId), {
+      childProfile: sanitizeChildProfile(profile),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

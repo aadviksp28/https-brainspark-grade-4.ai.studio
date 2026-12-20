@@ -390,10 +390,11 @@ export function buildDailyBalancedPlan(
   skillMastery: Record<string, SkillMastery>,
   parentOverrides: string[] = [],
   englishNodes: PathwayNode[] = [],
-  scienceNodes: PathwayNode[] = []
+  scienceNodes: PathwayNode[] = [],
+  multDivNodes: PathwayNode[] = []
 ): DailyPlanState {
   const items: DailyPlanItem[] = [];
-  const allNodes = [...mathNodes, ...englishNodes, ...scienceNodes];
+  const allNodes = [...mathNodes, ...multDivNodes, ...englishNodes, ...scienceNodes];
 
   // 1. Due spaced review across ANY pathway first!
   const dueNode = allNodes.find((n) => isReviewDue(skillMastery[n.id]?.nextReviewAt, todayIso));
@@ -408,22 +409,34 @@ export function buildDailyBalancedPlan(
       completed: false,
     });
   } else {
-    const nextMath =
-      mathNodes.find(
-        (n) =>
-          isPathwayNodeUnlocked(n, mathNodes, skillMastery, parentOverrides) &&
-          !isPathwayNodeMastered(n, skillMastery[n.id])
-      ) ?? mathNodes[0];
+    // Alternate nicely between Fractions and Multiply/Divide based on what still needs mastery
+    const nextFrac = mathNodes.find(
+      (n) =>
+        isPathwayNodeUnlocked(n, mathNodes, skillMastery, parentOverrides) &&
+        !isPathwayNodeMastered(n, skillMastery[n.id])
+    );
+    const nextMd = multDivNodes.find(
+      (n) =>
+        isPathwayNodeUnlocked(n, multDivNodes, skillMastery, parentOverrides) &&
+        !isPathwayNodeMastered(n, skillMastery[n.id])
+    );
+    const fracMastered = mathNodes.filter((n) => isPathwayNodeMastered(n, skillMastery[n.id])).length;
+    const mdMastered = multDivNodes.filter((n) => isPathwayNodeMastered(n, skillMastery[n.id])).length;
 
-    if (nextMath) {
-      const doneLesson = Boolean(skillMastery[nextMath.id]?.lessonCompleted);
+    const chosenMath =
+      nextMd && (!nextFrac || mdMastered < fracMastered)
+        ? nextMd
+        : nextFrac ?? nextMd ?? mathNodes[0] ?? multDivNodes[0];
+
+    if (chosenMath) {
+      const doneLesson = Boolean(skillMastery[chosenMath.id]?.lessonCompleted);
       items.push({
-        id: `pathway-${nextMath.id}`,
+        id: `pathway-${chosenMath.id}`,
         type: 'pathway',
         subject: 'math',
-        targetId: nextMath.id,
-        label: `${nextMath.code}: ${nextMath.title}`,
-        subtitle: doneLesson ? 'Independent practice' : 'Concept lesson + practice',
+        targetId: chosenMath.id,
+        label: `${chosenMath.code}: ${chosenMath.title}`,
+        subtitle: doneLesson ? 'Visual practice & mastery' : 'Concept lesson + practice',
         completed: false,
       });
     }
@@ -494,6 +507,18 @@ export function buildDailyBalancedPlan(
       completed: false,
     });
   }
+
+  // 4. Short Cross-Subject Mini Project (Reading + Math + Science)
+  const projectDone = Boolean(skillMastery['proj-garden']?.lessonCompleted);
+  items.push({
+    id: 'project-sunny-garden',
+    type: 'project',
+    subject: 'evs',
+    targetId: 'proj-garden',
+    label: 'Sunny School Garden',
+    subtitle: projectDone ? 'Completed · replay anytime' : '5-min Reading, Math & Science project',
+    completed: projectDone,
+  });
 
   return { date: todayIso, items };
 }

@@ -8,9 +8,12 @@ import {
   CheckCircle2,
   Compass,
   Flag,
+  Home,
   Layers,
   Lock,
+  Maximize2,
   MessageSquarePlus,
+  Minimize2,
   PenLine,
   Star,
   Trophy,
@@ -20,6 +23,7 @@ import {
 } from 'lucide-react';
 import type {
   AppState,
+  ChildProfile,
   CoreSubjectId,
   CustomQuiz,
   DailyPlanItem,
@@ -37,12 +41,14 @@ import type {
   SubjectId,
 } from './types';
 import { FRACTIONS_PATHWAY_NODES, FRACTIONS_PATHWAY_QUESTIONS } from './data/fractionsPathway';
+import { MULT_DIV_PATHWAY_NODES, MULT_DIV_PATHWAY_QUESTIONS } from './data/multDivPathway';
 import {
   ENGLISH_PATHWAY_NODES,
   ENGLISH_PATHWAY_QUESTIONS,
   STORY_PASSAGE_MAP,
 } from './data/englishPathway';
 import { SCIENCE_PATHWAY_NODES, SCIENCE_PATHWAY_QUESTIONS } from './data/sciencePathway';
+import { GARDEN_PROJECT_ID } from './data/gardenProject';
 import { DIFFICULTY_META, FALLBACK_QUESTIONS, SKILL_TREE, SUBJECTS } from './data/questionBank';
 import {
   DEFAULT_STATE,
@@ -78,6 +84,7 @@ import {
   fetchSharedQuestionBank,
   flagSharedQuestionCloud,
   loadCloudBundle,
+  saveChildProfileCloud,
   saveFlaggedQuestionCloud,
   saveMissedQuestionCloud,
   saveParentPinCloud,
@@ -93,6 +100,7 @@ import type { SharedQuestionRecord } from './lib/firebase';
 import ScratchpadCanvas from './components/ScratchpadCanvas';
 import QuestionVisual from './components/QuestionVisual';
 import FractionLab from './components/FractionLab';
+import ArrayLab from './components/ArrayLab';
 import StoryPassageCard from './components/StoryPassageCard';
 import OrderStepsCard from './components/OrderStepsCard';
 import PlantLab from './components/PlantLab';
@@ -103,16 +111,20 @@ import DiagnosticModal from './components/DiagnosticModal';
 import RewardMiniGame from './components/RewardMiniGame';
 import ParentModeModal from './components/ParentModeModal';
 import LeaderboardModal from './components/LeaderboardModal';
+import HomeScreen from './components/HomeScreen';
+import MiniProjectView from './components/MiniProjectView';
 import SparkyHintCoach, { SparkyAvatar } from './components/SparkyHintCoach';
 
 const ALL_PATHWAY_NODES: PathwayNode[] = [
   ...FRACTIONS_PATHWAY_NODES,
+  ...MULT_DIV_PATHWAY_NODES,
   ...ENGLISH_PATHWAY_NODES,
   ...SCIENCE_PATHWAY_NODES,
 ];
 
 const ALL_PATHWAY_QUESTIONS: QuizQuestion[] = [
   ...FRACTIONS_PATHWAY_QUESTIONS,
+  ...MULT_DIV_PATHWAY_QUESTIONS,
   ...ENGLISH_PATHWAY_QUESTIONS,
   ...SCIENCE_PATHWAY_QUESTIONS,
 ];
@@ -132,7 +144,9 @@ export default function App() {
   const userRef = useRef<User | null>(null);
   const pendingSaveStateRef = useRef<AppState | null>(null);
 
-  // Active study session
+  // Active view & study session
+  const [viewMode, setViewMode] = useState<'home' | 'study' | 'project'>('home');
+  const [focusReading, setFocusReading] = useState(false);
   const [activeSubject, setActiveSubject] = useState<SubjectId>('math');
   const [activeSkillId, setActiveSkillId] = useState<string | null>(null);
   const [activeNodeId, setActiveNodeId] = useState<string | null>(null);
@@ -235,6 +249,11 @@ export default function App() {
       s.studentNickname ?? '',
       s.leaderboardAvatarId ?? 'sparky_gold',
       s.leaderboardVisible === false ? 0 : 1,
+      s.childProfile?.childName ?? '',
+      s.childProfile?.themeId ?? 'sparky_gold',
+      s.childProfile?.likes ?? '',
+      s.childProfile?.dislikes ?? '',
+      s.childProfile?.parentNotes ?? '',
       masterySig,
     ].join('#');
   }, []);
@@ -582,6 +601,7 @@ export default function App() {
           skillId: params.skillId || undefined,
           topicFocus: params.topicFocus || undefined,
           recentQuestions: recentQuestionsRef.current,
+          childProfile: appStateRef.current.childProfile,
         },
         controller.signal
       )
@@ -764,7 +784,8 @@ export default function App() {
         appStateRef.current.skillMastery,
         appStateRef.current.parentUnlockedNodes,
         ENGLISH_PATHWAY_NODES,
-        SCIENCE_PATHWAY_NODES
+        SCIENCE_PATHWAY_NODES,
+        MULT_DIV_PATHWAY_NODES
       );
       setAppState((prev) => ({ ...prev, dailyPlan: freshPlan }));
     }
@@ -778,6 +799,8 @@ export default function App() {
   }, []);
 
   const handleSubjectSwitch = (nextSubject: SubjectId) => {
+    setViewMode('study');
+    setFocusReading(false);
     setActiveSubject(nextSubject);
     setActiveSkillId(null);
     setActiveNodeId(null);
@@ -806,7 +829,11 @@ export default function App() {
           ? 'eng-comp'
           : node.subject === 'evs'
             ? 'evs-plants'
-            : 'math-fractions';
+            : node.id.startsWith('md-')
+              ? 'math-ops'
+              : 'math-fractions';
+      setViewMode('study');
+      setFocusReading(false);
       setActiveSubject(node.subject);
       setActiveSkillId(defaultSkill);
       setActiveNodeId(node.id);
@@ -834,6 +861,10 @@ export default function App() {
 
   const handleStartDailyItem = useCallback(
     (item: DailyPlanItem) => {
+      if (item.type === 'project') {
+        setViewMode('project');
+        return;
+      }
       if (item.targetId) {
         const node = ALL_PATHWAY_NODES.find((n) => n.id === item.targetId);
         if (node) {
@@ -846,6 +877,63 @@ export default function App() {
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [handleSelectPathwayNode]
+  );
+
+  const handleCompleteGardenProject = useCallback(
+    (reflection: string, rubricScore: 0 | 1 | 2 | 3) => {
+      const today = getTodayIso();
+      const nowIso = new Date().toISOString();
+      updateState((prev) => {
+        const existing = prev.skillMastery[GARDEN_PROJECT_ID] ?? {
+          smartScore: 0,
+          attempts: 0,
+          correct: 0,
+          lastPracticed: nowIso,
+        };
+        const alreadyDone = Boolean(existing.lessonCompleted);
+        const nextPlan =
+          prev.dailyPlan && prev.dailyPlan.date === today
+            ? {
+                ...prev.dailyPlan,
+                items: prev.dailyPlan.items.map((it) =>
+                  it.type === 'project' ? { ...it, completed: true } : it
+                ),
+              }
+            : prev.dailyPlan;
+        const sample = {
+          id: `ws-garden-${Date.now()}`,
+          nodeId: GARDEN_PROJECT_ID,
+          prompt: 'Sunny School Garden Mini Project — Observation & Math Connection',
+          response: reflection.trim().slice(0, 420),
+          score: rubricScore,
+          createdAt: nowIso,
+        };
+        return {
+          ...prev,
+          xp: prev.xp + (alreadyDone ? 10 : 35),
+          dailyAnswered: prev.dailyAnswered + (alreadyDone ? 0 : 1),
+          dailyPlan: nextPlan,
+          skillMastery: {
+            ...prev.skillMastery,
+            [GARDEN_PROJECT_ID]: {
+              ...existing,
+              smartScore: 100,
+              attempts: existing.attempts + 1,
+              correct: existing.correct + 1,
+              independentAttempts: (existing.independentAttempts ?? 0) + 1,
+              independentCorrect: (existing.independentCorrect ?? 0) + 1,
+              lessonCompleted: true,
+              lastPracticed: nowIso,
+            },
+          },
+          recentWritingSamples: reflection.trim()
+            ? [sample, ...(prev.recentWritingSamples ?? [])].slice(0, 3)
+            : prev.recentWritingSamples,
+        };
+      });
+      playSound('correct', appStateRef.current.soundEnabled);
+    },
+    [updateState]
   );
 
   const buildFallbackSparkyReply = useCallback(
@@ -1041,6 +1129,7 @@ export default function App() {
           history: historySnapshot,
           submitted,
           selectedOptionIndex: selectedOption,
+          childProfile: appStateRef.current.childProfile,
         });
         setSparkyMood(reply.mood);
         setSparkyMessages((prev) => [
@@ -1208,12 +1297,20 @@ export default function App() {
         playSound('wrong', prev.soundEnabled);
       }
 
-      // Save verified, correctly answered Gemini MCQs into the shared DB for reuse across all accounts
+      // Save verified, correctly answered Gemini MCQs into the shared DB for reuse across all accounts.
+      // Privacy guard: never upload personalized questions that mention this child's first name.
+      const privateChildName = (prev.childProfile?.childName ?? '').trim().toLowerCase();
+      const mentionsPrivateName =
+        privateChildName.length >= 2 &&
+        (currentQuestion.question.toLowerCase().includes(privateChildName) ||
+          (currentQuestion.passage ?? '').toLowerCase().includes(privateChildName));
+
       if (
         correct &&
         currentQuestion.source === 'gemini' &&
         userRef.current &&
         currentQuestion.subject !== 'custom' &&
+        !mentionsPrivateName &&
         Array.isArray(currentQuestion.options) &&
         currentQuestion.options.length === 4
       ) {
@@ -1683,7 +1780,17 @@ export default function App() {
         else if (showParentModal) setShowParentModal(false);
         return;
       }
-      if (showMiniGame || showParentModal || showLeaderboard || showSkillTree || showDailyPlan || showDiagnostic || showingLessonNodeId) return;
+      if (
+        viewMode !== 'study' ||
+        showMiniGame ||
+        showParentModal ||
+        showLeaderboard ||
+        showSkillTree ||
+        showDailyPlan ||
+        showDiagnostic ||
+        showingLessonNodeId
+      )
+        return;
 
       const tag = document.activeElement?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea') {
@@ -1740,6 +1847,7 @@ export default function App() {
     scratchpadOpen,
     sparkyOpen,
     submitted,
+    viewMode,
   ]);
 
   // Atomic header display derived directly from active selection (never shows stale subject/topic!)
@@ -1780,10 +1888,27 @@ export default function App() {
           appState.skillMastery,
           appState.parentUnlockedNodes,
           ENGLISH_PATHWAY_NODES,
-          SCIENCE_PATHWAY_NODES
+          SCIENCE_PATHWAY_NODES,
+          MULT_DIV_PATHWAY_NODES
         );
   const dailyDoneCount = dailyPlanObj.items.filter((i) => i.completed).length;
   const hasDueReview = dailyPlanObj.items.some((i) => i.type === 'review' && !i.completed);
+  const isEnglishExpanded = activeSubject === 'english' && !scratchpadOpen;
+  const nextMission = dailyPlanObj.items.find((i) => !i.completed) ?? null;
+  const handleContinueLearning = () => {
+    if (nextMission) {
+      handleStartDailyItem(nextMission);
+      return;
+    }
+    const nextNode = ALL_PATHWAY_NODES.find(
+      (n) => !appState.skillMastery[n.id]?.lessonCompleted
+    );
+    if (nextNode) {
+      handleSelectPathwayNode(nextNode, true);
+      return;
+    }
+    setViewMode('study');
+  };
   const lessonNode = showingLessonNodeId
     ? ALL_PATHWAY_NODES.find((n) => n.id === showingLessonNodeId) ?? null
     : null;
@@ -1796,16 +1921,32 @@ export default function App() {
       {/* Clean 3-Zone Top Bar */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
         <div className="max-w-[1440px] mx-auto px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
-          <span className="font-display text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
+          <button
+            type="button"
+            onClick={() => setViewMode('home')}
+            className="font-display text-xl font-bold tracking-tight text-slate-900 hover:text-blue-700 transition-colors whitespace-nowrap shrink-0"
+          >
             BrainSpark
-          </span>
+          </button>
 
           <nav
             aria-label="Study subjects"
             className="flex items-center gap-6 text-sm font-semibold overflow-x-auto"
           >
+            <button
+              type="button"
+              onClick={() => setViewMode('home')}
+              className={`inline-flex items-center gap-1.5 py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                viewMode === 'home'
+                  ? 'border-blue-600 text-slate-900'
+                  : 'border-transparent text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <Home className="w-3.5 h-3.5" />
+              Home
+            </button>
             {SUBJECTS.map((s) => {
-              const active = activeSubject === s.id;
+              const active = viewMode === 'study' && activeSubject === s.id;
               return (
                 <button
                   key={s.id}
@@ -1860,8 +2001,29 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Split-Screen Workspace */}
+      {/* Main Workspace */}
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-6 lg:px-8 py-6 flex flex-col gap-5">
+        {viewMode === 'home' ? (
+          <HomeScreen
+            state={appState}
+            dailyPlan={dailyPlanObj}
+            onContinueLearning={handleContinueLearning}
+            onStartMission={handleStartDailyItem}
+            onOpenPathwayNode={handleSelectPathwayNode}
+            onOpenProject={() => setViewMode('project')}
+            onOpenSubject={(subj) => handleSubjectSwitch(subj)}
+            onOpenLearningMap={() => setShowSkillTree(true)}
+            onOpenDiagnostic={() => setShowDiagnostic(true)}
+          />
+        ) : viewMode === 'project' ? (
+          <MiniProjectView
+            childProfile={appState.childProfile}
+            alreadyCompleted={Boolean(appState.skillMastery[GARDEN_PROJECT_ID]?.lessonCompleted)}
+            onCompleteProject={handleCompleteGardenProject}
+            onBackHome={() => setViewMode('home')}
+          />
+        ) : (
+        <>
         {/* Compact Workspace Study Strip */}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-2.5 text-sm text-slate-600">
@@ -1937,9 +2099,31 @@ export default function App() {
                 {appState.streakToGame}/5
               </span>
             </div>
+            {isEnglishExpanded && (
+              <button
+                type="button"
+                onClick={() => setFocusReading((v) => !v)}
+                aria-pressed={focusReading}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  focusReading
+                    ? 'bg-blue-600 border-blue-600 text-white'
+                    : 'bg-white border-slate-200 hover:border-blue-400 text-slate-700'
+                }`}
+              >
+                {focusReading ? (
+                  <Minimize2 className="w-3.5 h-3.5" />
+                ) : (
+                  <Maximize2 className="w-3.5 h-3.5" />
+                )}
+                {focusReading ? 'Show Sparky' : 'Focus Reading'}
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setScratchpadOpen((v) => !v)}
+              onClick={() => {
+                setFocusReading(false);
+                setScratchpadOpen((v) => !v);
+              }}
               aria-pressed={scratchpadOpen}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                 scratchpadOpen
@@ -1968,7 +2152,15 @@ export default function App() {
         {/* 2-Column Split Workspace */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch lg:h-[calc(100vh-156px)] lg:min-h-[560px] lg:max-h-[820px]">
           {/* LEFT PANEL */}
-          <section className="lg:col-span-7 flex flex-col gap-3 min-h-0">
+          <section
+            className={`${
+              isEnglishExpanded && focusReading
+                ? 'lg:col-span-12'
+                : isEnglishExpanded
+                  ? 'lg:col-span-8'
+                  : 'lg:col-span-7'
+            } flex flex-col gap-3 min-h-0`}
+          >
             <div className="bg-white rounded-2xl border border-slate-200 p-7 lg:p-8 flex-1 min-h-0 flex flex-col justify-between">
               <div className="flex-1 min-h-0 overflow-y-auto pr-1">
                 {/* Progress Bar + Read Aloud / Report Controls */}
@@ -2067,7 +2259,16 @@ export default function App() {
                 {lessonNode ? (
                   <ConceptLessonCard
                     node={lessonNode}
+                    themeId={appState.childProfile?.themeId}
                     onCompleteLesson={() => {
+                      const lessonSkill =
+                        lessonNode.subject === 'english'
+                          ? 'eng-comp'
+                          : lessonNode.subject === 'evs'
+                            ? 'evs-plants'
+                            : lessonNode.id.startsWith('md-')
+                              ? 'math-ops'
+                              : 'math-fractions';
                       updateState((prev) => {
                         const existing = prev.skillMastery[lessonNode.id] ?? {
                           smartScore: 0,
@@ -2089,9 +2290,9 @@ export default function App() {
                         };
                       });
                       loadQuestion({
-                        subject: 'math',
+                        subject: lessonNode.subject,
                         difficulty: 1,
-                        skillId: 'math-fractions',
+                        skillId: lessonSkill,
                         nodeId: lessonNode.id,
                         focusTopic: `${lessonNode.code} · ${lessonNode.title}`,
                         incrementCounter: false,
@@ -2099,10 +2300,18 @@ export default function App() {
                       });
                     }}
                     onSkipToPractice={() => {
+                      const lessonSkill =
+                        lessonNode.subject === 'english'
+                          ? 'eng-comp'
+                          : lessonNode.subject === 'evs'
+                            ? 'evs-plants'
+                            : lessonNode.id.startsWith('md-')
+                              ? 'math-ops'
+                              : 'math-fractions';
                       loadQuestion({
-                        subject: 'math',
+                        subject: lessonNode.subject,
                         difficulty: 1,
-                        skillId: 'math-fractions',
+                        skillId: lessonSkill,
                         nodeId: lessonNode.id,
                         focusTopic: `${lessonNode.code} · ${lessonNode.title}`,
                         incrementCounter: false,
@@ -2140,7 +2349,6 @@ export default function App() {
                         ) && (
                           <StoryPassageCard
                             passage={STORY_PASSAGE_MAP[currentQuestion.passageId]}
-                            compact
                           />
                         )}
 
@@ -2158,6 +2366,17 @@ export default function App() {
                         currentQuestion.answerMode !== 'shade_fraction' && (
                           <FractionLab spec={currentQuestion.fractionModel} interactive />
                         )}
+
+                      {currentQuestion.arrayModel && (
+                        <div className="mb-5">
+                          <ArrayLab
+                            spec={currentQuestion.arrayModel}
+                            themeId={appState.childProfile?.themeId}
+                            interactive
+                            compact
+                          />
+                        </div>
+                      )}
 
                       <h1 className="font-display text-2xl sm:text-[26px] font-bold text-slate-900 leading-snug mb-6 max-w-[54ch] text-balance">
                         {currentQuestion.question}
@@ -2538,7 +2757,12 @@ export default function App() {
                     onClick={() => setScratchpadOpen(false)}
                     className="mb-4 w-full text-left p-3 rounded-xl bg-sky-50 hover:bg-sky-100/80 border border-sky-200 flex items-center gap-3 transition-colors animate-settle"
                   >
-                    <SparkyAvatar mood={sparkyMood} sizeClass="w-9 h-9" alt="Sparky" />
+                    <SparkyAvatar
+                      mood={sparkyMood}
+                      themeId={appState.childProfile?.themeId}
+                      sizeClass="w-9 h-9"
+                      alt="Sparky"
+                    />
                     <div className="min-w-0 flex-1">
                       <p className="text-xs font-bold text-sky-800">Sparky is waiting!</p>
                       <p className="text-[11px] text-slate-700 truncate">
@@ -2571,6 +2795,7 @@ export default function App() {
                   >
                     <SparkyAvatar
                       mood={isCorrect ? 'celebrate' : 'explain'}
+                      themeId={appState.childProfile?.themeId}
                       sizeClass="w-11 h-11"
                       alt={isCorrect ? 'Sparky celebrating' : 'Sparky ready to explain'}
                     />
@@ -2661,7 +2886,12 @@ export default function App() {
                         : 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-900'
                     }`}
                   >
-                    <SparkyAvatar mood={sparkyLoading ? 'thinking' : sparkyMood} sizeClass="w-7 h-7" alt="Sparky" />
+                    <SparkyAvatar
+                      mood={sparkyLoading ? 'thinking' : sparkyMood}
+                      themeId={appState.childProfile?.themeId}
+                      sizeClass="w-7 h-7"
+                      alt="Sparky"
+                    />
                     {sparkyLoading
                       ? 'Thinking...'
                       : scratchpadOpen
@@ -2738,7 +2968,15 @@ export default function App() {
           </section>
 
           {/* RIGHT PANEL: Animated Sparky Robot & Visual Stage (Default) + Optional Scratchpad */}
-          <section className="lg:col-span-5 relative flex flex-col min-h-0">
+          <section
+            className={`${
+              isEnglishExpanded && focusReading
+                ? 'hidden'
+                : isEnglishExpanded
+                  ? 'lg:col-span-4'
+                  : 'lg:col-span-5'
+            } relative flex flex-col min-h-0`}
+          >
             {/* Optional Scratchpad stays mounted while hidden so drawings are never lost */}
             <div className={scratchpadOpen ? 'flex-1 min-h-0 flex flex-col gap-2' : 'hidden'}>
               <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs shrink-0">
@@ -2768,6 +3006,7 @@ export default function App() {
               <div className="flex-1 min-h-0 flex flex-col">
                 <SparkyHintCoach
                   question={currentQuestion}
+                  childProfile={appState.childProfile}
                   mood={sparkyMood}
                   messages={sparkyMessages}
                   walkthroughSteps={sparkyWalkthroughSteps}
@@ -2794,9 +3033,11 @@ export default function App() {
             )}
           </section>
         </div>
+        </>
+        )}
       </main>
 
-      {/* Skill Tree & Fractions Pathway Modal */}
+      {/* Skill Tree & Pathways Modal */}
       {showSkillTree && (
         <SkillTreeModal
           activeSubject={activeSubject === 'custom' ? 'math' : activeSubject}
@@ -2806,6 +3047,8 @@ export default function App() {
           parentUnlockedNodes={appState.parentUnlockedNodes}
           enrichmentEnabled={appState.enrichmentEnabled}
           onSelectSkill={(subj, skillId, topicName) => {
+            setViewMode('study');
+            setFocusReading(false);
             setActiveSubject(subj);
             setActiveSkillId(skillId);
             setActiveNodeId(null);
@@ -2824,6 +3067,10 @@ export default function App() {
             });
           }}
           onSelectPathwayNode={handleSelectPathwayNode}
+          onOpenProject={() => {
+            setShowSkillTree(false);
+            setViewMode('project');
+          }}
           onClose={() => setShowSkillTree(false)}
         />
       )}
@@ -2884,6 +3131,7 @@ export default function App() {
               },
             }));
           }}
+          onSkip={() => setShowMiniGame(false)}
         />
       )}
 
@@ -2993,6 +3241,13 @@ export default function App() {
             setAppState((prev) => ({ ...prev, parentPin: pin }));
             if (user) {
               saveParentPinCloud(user.uid, pin).catch(() => {});
+            }
+          }}
+          onSaveChildProfile={(profile: ChildProfile) => {
+            prefetchQueueRef.current = {};
+            setAppState((prev) => ({ ...prev, childProfile: profile }));
+            if (user) {
+              saveChildProfileCloud(user.uid, profile).catch(() => {});
             }
           }}
           sharedBankCount={{

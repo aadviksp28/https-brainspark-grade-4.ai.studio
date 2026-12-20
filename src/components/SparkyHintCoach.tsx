@@ -12,12 +12,18 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import type { QuizQuestion, SparkyChatMode, SparkyMessage, SparkyMood } from '../types';
+import type {
+  ChildProfile,
+  QuizQuestion,
+  SparkyChatMode,
+  SparkyMessage,
+  SparkyMood,
+} from '../types';
 import { playSound } from '../utils/sound';
-import { SparkyAvatar, SparkyRobot } from './SparkyRobot';
+import { SPARKY_THEME_META, SparkyAvatar, SparkyRobot } from './SparkyRobot';
 import SparkyVisualStage from './SparkyVisualStage';
 
-export { SparkyAvatar, SparkyRobot };
+export { SPARKY_THEME_META, SparkyAvatar, SparkyRobot };
 
 const POKE_LINES = [
   'Beep-boop! Ready to look at the picture together?',
@@ -35,6 +41,7 @@ const MOOD_STATUS: Record<SparkyMood, string> = {
 
 interface SparkyHintCoachProps {
   question?: QuizQuestion | null;
+  childProfile?: ChildProfile;
   mood: SparkyMood;
   messages: SparkyMessage[];
   walkthroughSteps: string[];
@@ -59,6 +66,7 @@ interface SparkyHintCoachProps {
 
 export default function SparkyHintCoach({
   question = null,
+  childProfile,
   mood,
   messages,
   walkthroughSteps,
@@ -84,6 +92,9 @@ export default function SparkyHintCoach({
   const [askExpanded, setAskExpanded] = useState(false);
   const [pokeIndex, setPokeIndex] = useState(-1);
 
+  const theme = SPARKY_THEME_META[childProfile?.themeId ?? 'sparky_gold'] ?? SPARKY_THEME_META.sparky_gold;
+  const kidName = childProfile?.childName?.trim() || '';
+
   // Reset poke caption when question changes
   useEffect(() => {
     setPokeIndex(-1);
@@ -92,16 +103,16 @@ export default function SparkyHintCoach({
 
   const latestSparky = [...messages].reverse().find((m) => m.role === 'sparky');
   const speechText = loading
-    ? 'Beep-boop! Building a picture clue for you...'
+    ? `Beep-boop${kidName ? `, ${kidName}` : ''}! Building a picture clue for you...`
     : latestSparky?.text
       ? latestSparky.text
       : pokeIndex >= 0
         ? POKE_LINES[pokeIndex]
         : submitted
           ? isCorrect
-            ? 'Woohoo! You nailed it! Tap 4. Explain if you want to replay the visual steps.'
-            : 'Nice try! Let’s check the visual board together—tap 4. Explain to see every step.'
-          : 'Hi friend! Try solving solo first, or tap 1. Nudge and I will show a picture clue.';
+            ? `Woohoo${kidName ? `, ${kidName}` : ''}! You nailed it! Tap 4. Explain if you want to replay the visual steps.`
+            : `Nice try${kidName ? `, ${kidName}` : ''}! Let’s check the visual board together—tap 4. Explain to see every step.`
+          : `Hi ${kidName || 'friend'}! Try solving solo first, or tap 1. Nudge and I will show a picture clue.`;
 
   const speechLabel = latestSparky?.label || (submitted ? (isCorrect ? 'Celebration' : 'Let’s review') : 'Sparky');
 
@@ -138,13 +149,20 @@ export default function SparkyHintCoach({
       className="flex flex-col h-full min-h-0 bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm animate-settle"
     >
       {/* Top Interactive Robot Stage */}
-      <div className="px-4 pt-3 pb-3 bg-gradient-to-br from-amber-50/80 via-sky-50/60 to-white border-b border-slate-200 shrink-0 space-y-2.5">
+      <div className={`px-4 pt-3 pb-3 bg-gradient-to-br ${theme.stageBg} border-b border-slate-200 shrink-0 space-y-2.5`}>
         <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
+          <div className="min-w-0 flex items-center gap-2">
             <h2 className="font-display text-sm font-bold text-slate-900 leading-tight truncate">
               Sparky
               <span className="text-slate-500 font-medium"> · {loading ? 'Thinking...' : MOOD_STATUS[mood]}</span>
             </h2>
+            {theme.id !== 'sparky_gold' && (
+              <span
+                className={`hidden xl:inline-flex items-center px-1.5 py-0.5 rounded-md border text-[10px] font-bold whitespace-nowrap ${theme.chipClass}`}
+              >
+                {theme.badgeText}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
@@ -190,6 +208,7 @@ export default function SparkyHintCoach({
         <div className="flex items-center gap-3">
           <SparkyRobot
             mood={mood}
+            themeId={childProfile?.themeId}
             isSpeaking={isSpeaking}
             isLoading={loading}
             energyLevel={maxRungUsed}
@@ -218,6 +237,7 @@ export default function SparkyHintCoach({
       <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 bg-[#f8fafd]">
         <SparkyVisualStage
           question={question}
+          themeId={childProfile?.themeId}
           maxRungUsed={maxRungUsed}
           submitted={submitted}
           isCorrect={isCorrect}

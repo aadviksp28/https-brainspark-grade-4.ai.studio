@@ -81,6 +81,10 @@
           "type": "object",
           "description": "SmartScore (0-100) and attempt stats keyed by skill ID."
         },
+        "childProfile": {
+          "type": "object",
+          "description": "Private parent personalization preferences (childName, themeId, likes, dislikes, parentNotes) for customizing AI questions and graphics."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

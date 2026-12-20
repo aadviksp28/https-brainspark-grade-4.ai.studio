@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowRight, Rocket, Trophy, Zap } from 'lucide-react';
+import { ArrowRight, Rocket, Trophy, X, Zap } from 'lucide-react';
 import { playSound } from '../utils/sound';
-
-const BLASTER_ART = '/src/assets/images/arcade_number_blaster_1797678972827.jpg';
-const PATTERN_ART = '/src/assets/images/arcade_pattern_dash_1797678972969.jpg';
+import blasterArt from '../assets/images/arcade_number_blaster_1797678972827.jpg';
+import patternArt from '../assets/images/arcade_pattern_dash_1797678972969.jpg';
 
 type GameChoice = 'blaster' | 'pattern';
 
@@ -108,12 +107,14 @@ interface RewardMiniGameProps {
   highScores: { numberBlaster: number; patternDash: number };
   soundEnabled: boolean;
   onComplete: (gameId: GameChoice, earnedScore: number) => void;
+  onSkip: () => void;
 }
 
 export default function RewardMiniGame({
   highScores,
   soundEnabled,
   onComplete,
+  onSkip,
 }: RewardMiniGameProps) {
   const [selectedGame, setSelectedGame] = useState<GameChoice | null>(null);
   const [timeLeft, setTimeLeft] = useState(60);
@@ -157,7 +158,7 @@ export default function RewardMiniGame({
   }>({
     lane: 1,
     progress: 0,
-    speed: 0.36,
+    speed: 9.5,
     challenge: makePatternChallenge(),
   });
 
@@ -166,7 +167,7 @@ export default function RewardMiniGame({
     blasterRef.current.asteroids = challenge.choices.map((val, idx) => ({
       x: xs[idx] + (Math.random() * 24 - 12),
       y: 42 + (idx % 2) * 30,
-      vy: 0.5 + Math.random() * 0.22,
+      vy: 14 + Math.random() * 5,
       value: val,
       radius: 29,
     }));
@@ -200,9 +201,22 @@ export default function RewardMiniGame({
     return () => window.clearInterval(timer);
   }, [selectedGame, finished, soundEnabled]);
 
-  // Menu & End shortcuts
+  const handleCloseGame = useCallback(() => {
+    if (selectedGame && scoreRef.current > 0) {
+      onComplete(selectedGame, scoreRef.current);
+    } else {
+      onSkip();
+    }
+  }, [onComplete, onSkip, selectedGame]);
+
+  // Menu, Escape & End shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        handleCloseGame();
+        return;
+      }
       if (!selectedGame) {
         if (e.key === '1') {
           e.preventDefault();
@@ -220,7 +234,7 @@ export default function RewardMiniGame({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedGame, finished, launchGame, onComplete]);
+  }, [selectedGame, finished, launchGame, onComplete, handleCloseGame]);
 
   // NUMBER BLASTER loop
   useEffect(() => {
@@ -243,7 +257,7 @@ export default function RewardMiniGame({
         e.preventDefault();
         if (blasterRef.current.cooldown <= 0) {
           blasterRef.current.lasers.push({ x: blasterRef.current.shipX, y: 312 });
-          blasterRef.current.cooldown = 14;
+          blasterRef.current.cooldown = 0.22;
           playSound('laser', soundEnabled);
         }
       }
@@ -256,34 +270,37 @@ export default function RewardMiniGame({
     window.addEventListener('keyup', onUp);
 
     let rafId = 0;
-    const tick = () => {
+    let lastTime = performance.now();
+    const tick = (now: number) => {
       if (finishedRef.current) return;
+      const dt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
+      lastTime = now;
       const st = blasterRef.current;
-      if (st.cooldown > 0) st.cooldown -= 1;
+      if (st.cooldown > 0) st.cooldown = Math.max(0, st.cooldown - dt);
 
       if (keysRef.current.ArrowLeft || keysRef.current.a || keysRef.current.A) {
-        st.shipX = Math.max(42, st.shipX - 6.8);
+        st.shipX = Math.max(42, st.shipX - 240 * dt);
       }
       if (keysRef.current.ArrowRight || keysRef.current.d || keysRef.current.D) {
-        st.shipX = Math.min(598, st.shipX + 6.8);
+        st.shipX = Math.min(598, st.shipX + 240 * dt);
       }
 
       st.lasers = st.lasers
-        .map((l) => ({ ...l, y: l.y - 11 }))
+        .map((l) => ({ ...l, y: l.y - 520 * dt }))
         .filter((l) => l.y > -12);
 
       st.particles = st.particles
         .map((p) => ({
           ...p,
-          x: p.x + p.vx,
-          y: p.y + p.vy,
-          life: p.life - 0.04,
+          x: p.x + p.vx * (dt * 60),
+          y: p.y + p.vy * (dt * 60),
+          life: p.life - 2.2 * dt,
         }))
         .filter((p) => p.life > 0);
 
       let resetWave = false;
       for (const a of st.asteroids) {
-        a.y += a.vy;
+        a.y += a.vy * dt;
         if (a.y > 332) resetWave = true;
       }
 
@@ -418,7 +435,7 @@ export default function RewardMiniGame({
     patternRef.current = {
       lane: 1,
       progress: 0,
-      speed: 0.36,
+      speed: 9.5,
       challenge: first,
     };
     setPatternHud(first);
@@ -444,16 +461,19 @@ export default function RewardMiniGame({
     window.addEventListener('keydown', onDown);
 
     let rafId = 0;
-    const tick = () => {
+    let lastTime = performance.now();
+    const tick = (now: number) => {
       if (finishedRef.current) return;
+      const dt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
+      lastTime = now;
       const st = patternRef.current;
-      st.progress += st.speed;
+      st.progress += st.speed * dt;
 
       if (st.progress >= 88) {
         const chosen = st.challenge.lanes[st.lane];
         if (chosen === st.challenge.answer) {
           scoreRef.current += 10;
-          st.speed = Math.min(0.68, st.speed + 0.025);
+          st.speed = Math.min(15, st.speed + 0.5);
           setFeedback('Right gate! +10 pts');
           playSound('hit', soundEnabled);
         } else {
@@ -484,16 +504,27 @@ export default function RewardMiniGame({
     return (
       <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
         <div className="bg-white rounded-2xl max-w-3xl w-full p-8 border border-slate-200 shadow-2xl animate-settle">
-          <div className="mb-6">
-            <p className="text-xs font-semibold text-amber-700 mb-1">
-              5 correct answers reached · 60-second break
-            </p>
-            <h2 className="text-3xl font-bold text-slate-900 tracking-tight">
-              Choose your reward game
-            </h2>
-            <p className="text-slate-600 mt-1 text-sm">
-              Play for 60 seconds with your keyboard, then press Enter to return to your study workspace.
-            </p>
+          <div className="mb-6 flex items-start justify-between gap-4">
+            <div>
+              <p className="text-xs font-semibold text-amber-700 mb-1">
+                5 correct answers reached · 60-second break
+              </p>
+              <h2 className="text-3xl font-bold text-slate-900 tracking-tight">
+                Choose your reward game
+              </h2>
+              <p className="text-slate-600 mt-1 text-sm">
+                Play calmly for 60 seconds, or close anytime to return straight to your lesson.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleCloseGame}
+              aria-label="Skip game and return to study"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 hover:text-slate-900 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+            >
+              <X className="w-4 h-4" />
+              Skip
+            </button>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-stretch">
@@ -505,7 +536,7 @@ export default function RewardMiniGame({
               <div className="relative aspect-[16/9] w-full bg-slate-900 overflow-hidden">
                 {!blasterFailedImg ? (
                   <img
-                    src={BLASTER_ART}
+                    src={blasterArt}
                     alt="Emerald starship blasting golden math asteroids"
                     referrerPolicy="no-referrer"
                     onError={() => setBlasterFailedImg(true)}
@@ -543,7 +574,7 @@ export default function RewardMiniGame({
               <div className="relative aspect-[16/9] w-full bg-slate-900 overflow-hidden">
                 {!patternFailedImg ? (
                   <img
-                    src={PATTERN_ART}
+                    src={patternArt}
                     alt="Space rover racing through glowing number pattern gates"
                     referrerPolicy="no-referrer"
                     onError={() => setPatternFailedImg(true)}
@@ -594,11 +625,20 @@ export default function RewardMiniGame({
               </>
             )}
           </div>
-          <div className="flex items-center gap-5 text-sm font-semibold tabular-nums">
+          <div className="flex items-center gap-4 text-sm font-semibold tabular-nums">
             <span className="text-emerald-400">Score: {score}</span>
             <span className={timeLeft <= 10 ? 'text-rose-400' : 'text-amber-300'}>
               Time: {timeLeft}s
             </span>
+            <button
+              type="button"
+              onClick={handleCloseGame}
+              aria-label="Close game and return to study"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 hover:text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+              Close
+            </button>
           </div>
         </div>
 

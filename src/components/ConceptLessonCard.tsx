@@ -1,13 +1,15 @@
 import { useState } from 'react';
 import { ArrowLeft, ArrowRight, BookOpen, CheckCircle2, Play } from 'lucide-react';
-import type { PathwayNode } from '../types';
+import type { ChildThemeId, PathwayNode } from '../types';
 import { STORY_PASSAGE_MAP } from '../data/englishPathway';
+import ArrayLab from './ArrayLab';
 import FractionLab from './FractionLab';
 import PlantLab from './PlantLab';
 import StoryPassageCard from './StoryPassageCard';
 
 interface ConceptLessonCardProps {
   node: PathwayNode;
+  themeId?: ChildThemeId;
   onCompleteLesson: () => void;
   onSkipToPractice: () => void;
 }
@@ -20,6 +22,7 @@ const STAGE_LABEL = {
 
 export default function ConceptLessonCard({
   node,
+  themeId = 'sparky_gold',
   onCompleteLesson,
   onSkipToPractice,
 }: ConceptLessonCardProps) {
@@ -82,11 +85,14 @@ export default function ConceptLessonCard({
 
             {slide.model && <FractionLab spec={slide.model} interactive />}
 
+            {slide.arrayModel && (
+              <ArrayLab spec={slide.arrayModel} themeId={themeId} interactive />
+            )}
+
             {slide.passageId && STORY_PASSAGE_MAP[slide.passageId] && (
               <StoryPassageCard
                 passage={STORY_PASSAGE_MAP[slide.passageId]}
                 highlightIndex={slide.highlightSentenceIdx ?? null}
-                compact
               />
             )}
 

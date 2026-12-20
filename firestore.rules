@@ -65,6 +65,17 @@ service cloud.firestore {
         && m.patternDash is number && m.patternDash >= 0 && m.patternDash <= 100000;
     }
 
+    function isValidChildProfile(p) {
+      return p is map
+        && p.keys().hasAll(['themeId', 'likes', 'dislikes', 'parentNotes'])
+        && p.keys().hasOnly(['childName', 'themeId', 'likes', 'dislikes', 'parentNotes'])
+        && (!('childName' in p) || (p.childName is string && p.childName.size() <= 40))
+        && p.themeId is string && p.themeId in ['sparky_gold', 'space', 'dinosaurs', 'sports', 'nature', 'art']
+        && p.likes is string && p.likes.size() <= 240
+        && p.dislikes is string && p.dislikes.size() <= 240
+        && p.parentNotes is string && p.parentNotes.size() <= 400;
+    }
+
     function isValidUserProgress(data, userId) {
       return data.keys().hasAll([
         'ownerId', 'xp', 'totalAnswered', 'totalCorrect', 'streakToGame',
@@ -76,10 +87,12 @@ service cloud.firestore {
         'ownerId', 'displayName', 'xp', 'totalAnswered', 'totalCorrect', 'streakToGame',
         'consecutiveCorrect', 'consecutiveWrong', 'dailyGoal', 'dailyAnswered',
         'dailyDate', 'dayStreak', 'parentPin', 'soundEnabled',
-        'difficultyBySubject', 'highScores', 'skillMastery', 'createdAt', 'updatedAt'
+        'difficultyBySubject', 'highScores', 'skillMastery', 'childProfile',
+        'createdAt', 'updatedAt'
       ])
       && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
       && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 80))
+      && (!('childProfile' in data) || isValidChildProfile(data.childProfile))
       && data.xp is number && data.xp >= 0 && data.xp <= 10000000
       && data.totalAnswered is number && data.totalAnswered >= 0 && data.totalAnswered <= 1000000
       && data.totalCorrect is number && data.totalCorrect >= 0 && data.totalCorrect <= 1000000
@@ -186,9 +199,10 @@ service cloud.firestore {
             'displayName', 'xp', 'totalAnswered', 'totalCorrect', 'streakToGame',
             'consecutiveCorrect', 'consecutiveWrong', 'dailyGoal', 'dailyAnswered',
             'dailyDate', 'dayStreak', 'soundEnabled', 'difficultyBySubject',
-            'highScores', 'skillMastery', 'updatedAt'
+            'highScores', 'skillMastery', 'childProfile', 'updatedAt'
           ])
           || incoming().diff(existing()).affectedKeys().hasOnly(['parentPin', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['childProfile', 'updatedAt'])
         );
 
       allow delete: if isVerified() && isValidId(userId) && isOwner(userId);

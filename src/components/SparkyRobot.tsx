@@ -1,8 +1,125 @@
 import { useEffect, useRef, useState } from 'react';
-import type { SparkyMood } from '../types';
+import type { ChildThemeId, SparkyMood } from '../types';
+
+export interface SparkyThemeMeta {
+  id: ChildThemeId;
+  label: string;
+  badgeText: string;
+  description: string;
+  bodyTop: string;
+  bodyMid: string;
+  bodyBot: string;
+  bezel: string;
+  stroke: string;
+  rivet: string;
+  accent: string;
+  swatch: string;
+  stageBg: string;
+  chipClass: string;
+}
+
+export const SPARKY_THEME_META: Record<ChildThemeId, SparkyThemeMeta> = {
+  sparky_gold: {
+    id: 'sparky_gold',
+    label: 'Classic Gold',
+    badgeText: 'Robot Lab',
+    description: 'Sunny vintage-yellow Sparky',
+    bodyTop: '#fde068',
+    bodyMid: '#f5b935',
+    bodyBot: '#d98c1f',
+    bezel: '#fef08a',
+    stroke: '#451a03',
+    rivet: '#92400e',
+    accent: '#38bdf8',
+    swatch: 'from-amber-300 to-amber-500',
+    stageBg: 'from-amber-50/85 via-sky-50/60 to-white',
+    chipClass: 'bg-amber-100/90 text-amber-900 border-amber-200',
+  },
+  space: {
+    id: 'space',
+    label: 'Space Explorer',
+    badgeText: 'Space Mode',
+    description: 'Rocket-blue hull & starry visor',
+    bodyTop: '#93c5fd',
+    bodyMid: '#3b82f6',
+    bodyBot: '#1d4ed8',
+    bezel: '#dbeafe',
+    stroke: '#172554',
+    rivet: '#1e3a8a',
+    accent: '#38bdf8',
+    swatch: 'from-sky-400 to-indigo-600',
+    stageBg: 'from-indigo-50/90 via-sky-50/75 to-white',
+    chipClass: 'bg-indigo-100/90 text-indigo-900 border-indigo-200',
+  },
+  dinosaurs: {
+    id: 'dinosaurs',
+    label: 'Dino Expedition',
+    badgeText: 'Dino Mode',
+    description: 'Jungle-teal explorer armor',
+    bodyTop: '#6ee7b7',
+    bodyMid: '#10b981',
+    bodyBot: '#047857',
+    bezel: '#d1fae5',
+    stroke: '#064e3b',
+    rivet: '#065f46',
+    accent: '#facc15',
+    swatch: 'from-emerald-400 to-teal-700',
+    stageBg: 'from-emerald-50/90 via-lime-50/65 to-white',
+    chipClass: 'bg-emerald-100/90 text-emerald-900 border-emerald-200',
+  },
+  sports: {
+    id: 'sports',
+    label: 'Sports Captain',
+    badgeText: 'Sports Mode',
+    description: 'Energetic coral-orange team gear',
+    bodyTop: '#fdba74',
+    bodyMid: '#f97316',
+    bodyBot: '#c2410c',
+    bezel: '#ffedd5',
+    stroke: '#431407',
+    rivet: '#9a3412',
+    accent: '#38bdf8',
+    swatch: 'from-orange-400 to-rose-500',
+    stageBg: 'from-orange-50/90 via-amber-50/60 to-white',
+    chipClass: 'bg-orange-100/90 text-orange-900 border-orange-200',
+  },
+  nature: {
+    id: 'nature',
+    label: 'Nature Ranger',
+    badgeText: 'Nature Mode',
+    description: 'Leafy mint & sky-pond Sparky',
+    bodyTop: '#a7f3d0',
+    bodyMid: '#14b8a6',
+    bodyBot: '#0f766e',
+    bezel: '#ccfbf1',
+    stroke: '#134e4a',
+    rivet: '#115e59',
+    accent: '#fde047',
+    swatch: 'from-teal-300 to-emerald-600',
+    stageBg: 'from-teal-50/90 via-sky-50/65 to-white',
+    chipClass: 'bg-teal-100/90 text-teal-900 border-teal-200',
+  },
+  art: {
+    id: 'art',
+    label: 'Art & Music Studio',
+    badgeText: 'Studio Mode',
+    description: 'Creative violet paintbox chassis',
+    bodyTop: '#c4b5fd',
+    bodyMid: '#8b5cf6',
+    bodyBot: '#6d28d9',
+    bezel: '#ede9fe',
+    stroke: '#2e1065',
+    rivet: '#4c1d95',
+    accent: '#f472b6',
+    swatch: 'from-violet-400 to-fuchsia-600',
+    stageBg: 'from-violet-50/90 via-fuchsia-50/60 to-white',
+    chipClass: 'bg-violet-100/90 text-violet-900 border-violet-200',
+  },
+};
 
 export interface SparkyRobotProps {
   mood: SparkyMood;
+  themeId?: ChildThemeId;
   isSpeaking?: boolean;
   isLoading?: boolean;
   energyLevel?: 0 | 1 | 2 | 3 | 4;
@@ -13,12 +130,13 @@ export interface SparkyRobotProps {
 }
 
 /**
- * Original vintage-yellow compact tracked study robot ("Sparky"):
+ * Original compact tracked study robot ("Sparky"):
  * twin tilted binocular visor eyes with cursor tracking & natural blinking,
  * articulated pincer arms, solar chest battery meter, and animated talking LED bars.
  */
 export function SparkyRobot({
   mood,
+  themeId = 'sparky_gold',
   isSpeaking = false,
   isLoading = false,
   energyLevel = 0,
@@ -27,6 +145,7 @@ export function SparkyRobot({
   onPoke,
   ariaLabel = 'Sparky interactive study robot',
 }: SparkyRobotProps) {
+  const theme = SPARKY_THEME_META[themeId] ?? SPARKY_THEME_META.sparky_gold;
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [look, setLook] = useState({ x: 0, y: 0 });
   const [poking, setPoking] = useState(false);
@@ -167,9 +286,9 @@ export function SparkyRobot({
         >
           <defs>
             <linearGradient id="spkBodyGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#fde068" />
-              <stop offset="55%" stopColor="#f5b935" />
-              <stop offset="100%" stopColor="#d98c1f" />
+              <stop offset="0%" stopColor={theme.bodyTop} />
+              <stop offset="55%" stopColor={theme.bodyMid} />
+              <stop offset="100%" stopColor={theme.bodyBot} />
             </linearGradient>
             <linearGradient id="spkNeckGrad" x1="0" y1="0" x2="1" y2="0">
               <stop offset="0%" stopColor="#475569" />
@@ -211,7 +330,7 @@ export function SparkyRobot({
                     ? '#10b981'
                     : effectiveMood === 'thinking'
                       ? '#f97316'
-                      : '#38bdf8'
+                      : theme.accent
               }
               className={isSpeaking || isLoading ? 'animate-pulse' : ''}
             />
@@ -268,7 +387,7 @@ export function SparkyRobot({
               strokeWidth="1.8"
               strokeLinejoin="round"
             />
-            <circle cx="29" cy="77" r="2.8" fill="#fde068" stroke="#1e293b" strokeWidth="1.4" />
+            <circle cx="29" cy="77" r="2.8" fill={theme.bodyTop} stroke="#1e293b" strokeWidth="1.4" />
           </g>
 
           {/* Right Articulated Arm */}
@@ -291,7 +410,7 @@ export function SparkyRobot({
               strokeWidth="1.8"
               strokeLinejoin="round"
             />
-            <circle cx="111" cy="77" r="2.8" fill="#fde068" stroke="#1e293b" strokeWidth="1.4" />
+            <circle cx="111" cy="77" r="2.8" fill={theme.bodyTop} stroke="#1e293b" strokeWidth="1.4" />
           </g>
 
           {/* Compact Boxy Solar Chassis */}
@@ -304,7 +423,7 @@ export function SparkyRobot({
               height="49"
               rx="10"
               fill="url(#spkBodyGrad)"
-              stroke="#451a03"
+              stroke={theme.stroke}
               strokeWidth="2.8"
             />
             {/* Top metallic bezel */}
@@ -314,14 +433,14 @@ export function SparkyRobot({
               width="64"
               height="11"
               rx="6"
-              fill="#fef08a"
+              fill={theme.bezel}
               fillOpacity="0.55"
             />
             {/* Side rivets */}
-            <circle cx="43" cy="71" r="1.6" fill="#92400e" />
-            <circle cx="97" cy="71" r="1.6" fill="#92400e" />
-            <circle cx="43" cy="103" r="1.6" fill="#92400e" />
-            <circle cx="97" cy="103" r="1.6" fill="#92400e" />
+            <circle cx="43" cy="71" r="1.6" fill={theme.rivet} />
+            <circle cx="97" cy="71" r="1.6" fill={theme.rivet} />
+            <circle cx="43" cy="103" r="1.6" fill={theme.rivet} />
+            <circle cx="97" cy="103" r="1.6" fill={theme.rivet} />
 
             {/* Chest Screen: Speaking Equalizer OR Solar Hint Gauge */}
             <rect
@@ -509,6 +628,7 @@ export function SparkyRobot({
 
 interface SparkyAvatarProps {
   mood: SparkyMood;
+  themeId?: ChildThemeId;
   sizeClass?: string;
   alt?: string;
   animated?: boolean;
@@ -519,10 +639,12 @@ interface SparkyAvatarProps {
  */
 export function SparkyAvatar({
   mood,
+  themeId = 'sparky_gold',
   sizeClass = 'w-11 h-11',
   alt = 'Sparky study robot',
   animated = false,
 }: SparkyAvatarProps) {
+  const theme = SPARKY_THEME_META[themeId] ?? SPARKY_THEME_META.sparky_gold;
   const isHappy = mood === 'celebrate';
   const isThinking = mood === 'thinking';
   const bgClass =
@@ -547,19 +669,19 @@ export function SparkyAvatar({
           cx="32"
           cy="6"
           r="3.2"
-          fill={isHappy ? '#10b981' : isThinking ? '#f97316' : '#0ea5e9'}
+          fill={isHappy ? '#10b981' : isThinking ? '#f97316' : theme.accent}
         />
         {/* Neck */}
         <rect x="27" y="34" width="10" height="8" rx="2" fill="#64748b" stroke="#1e293b" strokeWidth="1.6" />
-        {/* Tiny Yellow Chassis */}
+        {/* Compact Themed Chassis */}
         <rect
           x="16"
           y="40"
           width="32"
           height="18"
           rx="5"
-          fill="#f5b935"
-          stroke="#451a03"
+          fill={theme.bodyMid}
+          stroke={theme.stroke}
           strokeWidth="2"
         />
         <rect x="23" y="45" width="18" height="8" rx="2" fill="#0f172a" />

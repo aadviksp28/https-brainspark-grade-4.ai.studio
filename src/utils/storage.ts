@@ -54,6 +54,13 @@ export const DEFAULT_STATE: AppState = {
   },
   leaderboardAvatarId: 'sparky_gold',
   leaderboardVisible: true,
+  childProfile: {
+    childName: '',
+    themeId: 'sparky_gold',
+    likes: '',
+    dislikes: '',
+    parentNotes: '',
+  },
 };
 
 export function loadAppState(uid?: string | null): AppState {
@@ -107,6 +114,15 @@ export function loadAppState(uid?: string | null): AppState {
       leaderboardVisible: parsed.leaderboardVisible ?? true,
       leaderboardAvatarId: parsed.leaderboardAvatarId ?? 'sparky_gold',
       studentNickname: typeof parsed.studentNickname === 'string' ? parsed.studentNickname.slice(0, 24) : undefined,
+      childProfile: parsed.childProfile
+        ? {
+            childName: typeof parsed.childProfile.childName === 'string' ? parsed.childProfile.childName.slice(0, 40) : '',
+            themeId: parsed.childProfile.themeId ?? 'sparky_gold',
+            likes: typeof parsed.childProfile.likes === 'string' ? parsed.childProfile.likes.slice(0, 240) : '',
+            dislikes: typeof parsed.childProfile.dislikes === 'string' ? parsed.childProfile.dislikes.slice(0, 240) : '',
+            parentNotes: typeof parsed.childProfile.parentNotes === 'string' ? parsed.childProfile.parentNotes.slice(0, 400) : '',
+          }
+        : structuredClone(DEFAULT_STATE.childProfile),
     };
   } catch {
     return structuredClone(DEFAULT_STATE);

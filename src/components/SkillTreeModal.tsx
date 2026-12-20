@@ -7,10 +7,12 @@ import {
   Lock,
   Play,
   Sparkles,
+  Sprout,
   X,
 } from 'lucide-react';
 import type { CoreSubjectId, PathwayNode, SkillMastery } from '../types';
 import { FRACTIONS_PATHWAY_NODES } from '../data/fractionsPathway';
+import { MULT_DIV_PATHWAY_NODES } from '../data/multDivPathway';
 import { ENGLISH_PATHWAY_NODES } from '../data/englishPathway';
 import { SCIENCE_PATHWAY_NODES } from '../data/sciencePathway';
 import { SKILL_TREE, SUBJECTS } from '../data/questionBank';
@@ -30,6 +32,7 @@ interface SkillTreeModalProps {
   enrichmentEnabled?: Record<CoreSubjectId, boolean>;
   onSelectSkill: (subject: CoreSubjectId, skillId: string | null, topicName: string) => void;
   onSelectPathwayNode: (node: PathwayNode, startWithLesson: boolean) => void;
+  onOpenProject?: () => void;
   onClose: () => void;
 }
 
@@ -42,49 +45,65 @@ export default function SkillTreeModal({
   enrichmentEnabled,
   onSelectSkill,
   onSelectPathwayNode,
+  onOpenProject,
   onClose,
 }: SkillTreeModalProps) {
-  const [tab, setTab] = useState<'math' | 'english' | 'evs' | 'skills'>(
-    activeSubject === 'english' || activeSubject === 'evs' ? activeSubject : 'math'
-  );
+  const initialTab = activeNodeId?.startsWith('md-')
+    ? 'multdiv'
+    : activeSubject === 'english' || activeSubject === 'evs'
+      ? activeSubject
+      : 'math';
+  const [tab, setTab] = useState<'math' | 'multdiv' | 'english' | 'evs' | 'skills'>(initialTab);
   const today = getTodayIso();
 
   const pathwayConfig =
-    tab === 'english'
+    tab === 'multdiv'
       ? {
-          nodes: ENGLISH_PATHWAY_NODES,
-          title: 'Reading & Writing Pathway (E1 → E5)',
+          nodes: MULT_DIV_PATHWAY_NODES,
+          title: 'Multiplication & Division Pathway (M1 → M5)',
           subtitle:
-            'Illustrated stories, clue hunting, evidence highlights, retelling, and gentle rubric writing.',
-          prefix: 'eng-',
-          accent: 'text-violet-600',
-          btnBg: 'bg-violet-600 hover:bg-violet-700',
-          activeBg: 'bg-violet-50/70 border-violet-600 ring-1 ring-violet-600',
-          enrichOn: enrichmentEnabled?.english ?? true,
+            'Visual groups, arrays, place-value splitting, fair-sharing trays, and remainders with spaced review.',
+          prefix: 'md-',
+          accent: 'text-amber-600',
+          btnBg: 'bg-amber-600 hover:bg-amber-700',
+          activeBg: 'bg-amber-50/70 border-amber-500 ring-1 ring-amber-500',
+          enrichOn: enrichmentEnabled?.math ?? true,
         }
-      : tab === 'evs'
+      : tab === 'english'
         ? {
-            nodes: SCIENCE_PATHWAY_NODES,
-            title: 'Plants & Photosynthesis Lab (S1 → S5)',
+            nodes: ENGLISH_PATHWAY_NODES,
+            title: 'Reading & Writing Pathway (E1 → E5)',
             subtitle:
-              'Predict, run safe Plant Lab tests, read evidence tables, and explain like a scientist.',
-            prefix: 'sci-',
-            accent: 'text-emerald-600',
-            btnBg: 'bg-emerald-600 hover:bg-emerald-700',
-            activeBg: 'bg-emerald-50/70 border-emerald-600 ring-1 ring-emerald-600',
-            enrichOn: enrichmentEnabled?.evs ?? true,
+              'Illustrated stories, clue hunting, evidence highlights, retelling, and gentle rubric writing.',
+            prefix: 'eng-',
+            accent: 'text-violet-600',
+            btnBg: 'bg-violet-600 hover:bg-violet-700',
+            activeBg: 'bg-violet-50/70 border-violet-600 ring-1 ring-violet-600',
+            enrichOn: enrichmentEnabled?.english ?? true,
           }
-        : {
-            nodes: FRACTIONS_PATHWAY_NODES,
-            title: 'Fractions Mastery Pathway (F1 → F5)',
-            subtitle:
-              'Each step includes a 3-card lesson, interactive model, solo practice, and scheduled review.',
-            prefix: 'frac-',
-            accent: 'text-blue-600',
-            btnBg: 'bg-blue-600 hover:bg-blue-700',
-            activeBg: 'bg-blue-50/70 border-blue-600 ring-1 ring-blue-600',
-            enrichOn: enrichmentEnabled?.math ?? true,
-          };
+        : tab === 'evs'
+          ? {
+              nodes: SCIENCE_PATHWAY_NODES,
+              title: 'Plants & Photosynthesis Lab (S1 → S5)',
+              subtitle:
+                'Predict, run safe Plant Lab tests, read evidence tables, and explain like a scientist.',
+              prefix: 'sci-',
+              accent: 'text-emerald-600',
+              btnBg: 'bg-emerald-600 hover:bg-emerald-700',
+              activeBg: 'bg-emerald-50/70 border-emerald-600 ring-1 ring-emerald-600',
+              enrichOn: enrichmentEnabled?.evs ?? true,
+            }
+          : {
+              nodes: FRACTIONS_PATHWAY_NODES,
+              title: 'Fractions Mastery Pathway (F1 → F5)',
+              subtitle:
+                'Each step includes a 3-card lesson, interactive model, solo practice, and scheduled review.',
+              prefix: 'frac-',
+              accent: 'text-blue-600',
+              btnBg: 'bg-blue-600 hover:bg-blue-700',
+              activeBg: 'bg-blue-50/70 border-blue-600 ring-1 ring-blue-600',
+              enrichOn: enrichmentEnabled?.math ?? true,
+            };
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4">
@@ -103,6 +122,7 @@ export default function SkillTreeModal({
               {(
                 [
                   { id: 'math', label: 'Fractions' },
+                  { id: 'multdiv', label: 'Multiply & Divide' },
                   { id: 'english', label: 'Reading' },
                   { id: 'evs', label: 'Plants Lab' },
                   { id: 'skills', label: 'All 18 Skills' },
@@ -145,8 +165,21 @@ export default function SkillTreeModal({
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">{pathwayConfig.subtitle}</p>
                 </div>
-                <span className="text-xs font-semibold text-slate-600">
-                  Core: CBSE/ICSE Grade 4{pathwayConfig.enrichOn ? ' · Enrichment On' : ''}
+                <span className="text-xs font-semibold text-slate-600 flex items-center gap-3">
+                  <span>Core: CBSE/ICSE Grade 4{pathwayConfig.enrichOn ? ' · Enrichment On' : ''}</span>
+                  {onOpenProject && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onOpenProject();
+                        onClose();
+                      }}
+                      className="inline-flex items-center gap-1 text-emerald-700 hover:text-emerald-900 font-bold underline underline-offset-2"
+                    >
+                      <Sprout className="w-3.5 h-3.5" />
+                      Garden Project
+                    </button>
+                  )}
                 </span>
               </div>
 
